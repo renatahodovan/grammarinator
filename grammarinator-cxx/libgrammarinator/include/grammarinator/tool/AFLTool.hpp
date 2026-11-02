@@ -18,6 +18,7 @@
 #include "TreeCodec.hpp"
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,16 +36,37 @@ private:
   const TreeCodec& codec;
 
 public:
+  // Number of failed attempts of each mutator (that created no tree, so
+  // another mutator was tried instead), if requested at construction,
+  // accumulated until the caller collects and resets it.
+  std::map<std::string, size_t> mutator_failures;
+
   explicit AFLTool(const GeneratorFactoryClass& generator_factory, const std::string& rule = "",
                    const runtime::RuleSize& limit = runtime::RuleSize::max(),
                    bool unrestricted = true, std::unordered_set<std::string> allowList = {}, std::unordered_set<std::string> blockList = {},
-                   const std::vector<TransformerFn>& transformers = {}, SerializerFn serializer = nullptr, int memo_size = 0, const TreeCodec& codec = FlatBuffersTreeCodec())
+                   const std::vector<TransformerFn>& transformers = {}, SerializerFn serializer = nullptr, int memo_size = 0, const TreeCodec& codec = FlatBuffersTreeCodec(),
+                   bool mutator_stats = false)
       : Tool<GeneratorFactoryClass>(generator_factory, rule, limit, new SubTreePopulation(),
                                     true, true, true, unrestricted, allowList, blockList,
                                     transformers, serializer, memo_size),
         codec(codec) {
     this->allow_creator(this->mutators, "replace_from_pool", [this](auto i1, auto i2) { return replace_from_pool(i1); });
     this->allow_creator(this->mutators, "insert_quantified_from_pool", [this](auto i1, auto i2) { return insert_quantified_from_pool(i1); });
+
+    // Count the failed attempts of every mutator (only if requested, as it
+    // makes every mutation more expensive). The counters are created in
+    // advance, so that the attempts need not look them up.
+    if (mutator_stats) {
+      for (auto& [name, creator] : this->mutators) {
+        creator = [failures = &mutator_failures[name], creator = creator](auto i1, auto i2) {
+          auto root = creator(i1, i2);
+          if (!root) {
+            ++*failures;
+          }
+          return root;
+        };
+      }
+    }
   }
 
   AFLTool(const AFLTool& other) = delete;
