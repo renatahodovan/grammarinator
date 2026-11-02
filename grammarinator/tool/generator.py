@@ -266,6 +266,7 @@ class GeneratorTool:
             self._allow_creator(self._mutators, "hoist_rule", self.hoist_rule)
             self._allow_creator(self._mutators, "swap_local_nodes", self.swap_local_nodes)
             self._allow_creator(self._mutators, "insert_local_node", self.insert_local_node)
+            self._allow_creator(self._mutators, "merge_names", self.merge_names)
             if unrestricted:
                 self._allow_creator(self._mutators, "unrestricted_delete", self.unrestricted_delete)
                 self._allow_creator(self._mutators, "unrestricted_hoist_rule", self.unrestricted_hoist_rule)
@@ -829,3 +830,42 @@ class GeneratorTool:
                             return root
         logger.trace('%s failed.', self.insert_local_node.__name__)
         return None
+
+    def merge_names(self, individual: Individual | None = None, _=None) -> Rule | None:
+        """
+        Select a lexer rule that has tokens with at least two different texts
+        in a single test, and rewrite all the tokens having one of the texts to
+        another text of the same lexer rule from the same test. E.g., all
+        occurrences of an identifier are renamed to another identifier already
+        used in the test.
+
+        :param individual: The population item to be mutated
+        :return: The root of the mutated tree.
+        """
+        individual = self._ensure_individual(individual)
+        root, annot = individual.root, individual.annotations
+        assert root is not None
+
+        # Group the tokens of each lexer rule by their text and keep the lexer
+        # rules that have at least two different texts in the tree.
+        options = []
+        for (rule_name,), nodes in annot.rules_by_name.items():
+            if not rule_name or not isinstance(nodes[0], UnlexerRule):
+                continue
+            tokens_by_src: dict[str, list[UnlexerRule]] = {}
+            for node in nodes:
+                if node.src:  # type: ignore[union-attr]
+                    tokens_by_src.setdefault(node.src, []).append(node)  # type: ignore[union-attr, arg-type]
+            if len(tokens_by_src) > 1:
+                options.append(tokens_by_src)
+        if not options:
+            logger.trace('%s failed.', self.merge_names.__name__)
+            return None
+
+        tokens_by_src = random.choice(options)
+        from_src, to_src = random.sample(list(tokens_by_src.keys()), k=2)
+        from_tokens = tokens_by_src[from_src]
+        self.print_mutator('{}: {}, {} -> {}', self.merge_names.__name__, from_tokens[0].name, from_src, to_src)
+        for token in from_tokens:
+            token.src = to_src
+        return root

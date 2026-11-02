@@ -45,6 +45,10 @@ The available creators are listed below.
    * - :meth:`~grammarinator.tool.GeneratorTool.insert_local_node`
      - Insert a randomly chosen quantified subtree into another compatible
        quantifier node, while preserving quantifier limits.
+   * - :meth:`~grammarinator.tool.GeneratorTool.merge_names`
+     - Rewrite all tokens of a lexer rule that share a text to another text
+       of the same lexer rule from the same test case (e.g., rename an
+       identifier to another one already in use).
    * - :meth:`~grammarinator.tool.GeneratorTool.unrestricted_delete`
      - Randomly delete a subtree rooted at any rule node, without additional
        constraints.

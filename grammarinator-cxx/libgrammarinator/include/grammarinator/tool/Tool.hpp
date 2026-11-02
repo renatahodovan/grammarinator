@@ -87,6 +87,7 @@ public:
       allow_creator(mutators, "hoist_rule", [this](auto i1, auto i2) { return hoist_rule(i1); });
       allow_creator(mutators, "swap_local_nodes", [this](auto i1, auto i2) { return swap_local_nodes(i1); });
       allow_creator(mutators, "insert_local_node", [this](auto i1, auto i2) { return insert_local_node(i1); });
+      allow_creator(mutators, "merge_names", [this](auto i1, auto i2) { return merge_names(i1); });
       if (unrestricted) {
         allow_creator(mutators, "unrestricted_delete", [this](auto i1, auto i2) { return unrestricted_delete(i1); });
         allow_creator(mutators, "unrestricted_hoist_rule", [this](auto i1, auto i2) { return unrestricted_hoist_rule(i1); });
@@ -680,6 +681,51 @@ public:
     }
     GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
     return nullptr;
+  }
+
+  // Rewrite all tokens of a lexer rule having the same text to another text of
+  // the same lexer rule from the same tree (e.g., rename an identifier).
+  runtime::Rule* merge_names(runtime::Individual* individual = nullptr) {
+    individual = ensure_individual(individual);
+    auto root = individual->root();
+    auto annot = individual->annotations();
+
+    // Group the tokens of each lexer rule by their text and keep the lexer
+    // rules that have at least two different texts in the tree.
+    std::vector<std::map<std::string, std::vector<runtime::UnlexerRule*>>> options;
+    for (const auto& [key, nodes] : annot->rules_by_name()) {
+      if (key.name.empty() || nodes.front()->type != runtime::Rule::UnlexerRuleType) {
+        continue;
+      }
+      std::map<std::string, std::vector<runtime::UnlexerRule*>> tokens_by_src;
+      for (auto node : nodes) {
+        auto token = static_cast<runtime::UnlexerRule*>(node);
+        if (!token->src.empty()) {
+          tokens_by_src[token->src].push_back(token);
+        }
+      }
+      if (tokens_by_src.size() > 1) {
+        options.push_back(std::move(tokens_by_src));
+      }
+    }
+    if (options.empty()) {
+      GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+      return nullptr;
+    }
+
+    const auto& tokens_by_src = options[util::random_int<size_t>(0, options.size() - 1)];
+    size_t from_idx = util::random_int<size_t>(0, tokens_by_src.size() - 1);
+    size_t to_idx = util::random_int<size_t>(0, tokens_by_src.size() - 2);
+    if (to_idx >= from_idx) {
+      to_idx++;
+    }
+    const auto& [from_src, from_tokens] = *std::next(tokens_by_src.begin(), from_idx);
+    const auto& to_src = std::next(tokens_by_src.begin(), to_idx)->first;
+    print_mutator("{}: {}, {} -> {}", __func__, from_tokens.front()->name, from_src, to_src);
+    for (auto token : from_tokens) {
+      token->src = to_src;
+    }
+    return root;
   }
 
 /*
