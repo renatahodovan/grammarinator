@@ -22,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace grammarinator {
@@ -56,6 +57,7 @@ public:
         codec(codec) {
     this->allow_creator(this->mutators, "replace_from_pool", [this](auto i1, auto i2) { return replace_from_pool(i1); });
     this->allow_creator(this->mutators, "insert_quantified_from_pool", [this](auto i1, auto i2) { return insert_quantified_from_pool(i1); });
+    this->allow_creator(this->mutators, "replace_quantifier_from_pool", [this](auto i1, auto i2) { return replace_quantifier_from_pool(i1); });
 
     // Count the failed attempts of every mutator, and measure its time,
     // including its failed attempts (only if requested, as it makes every
@@ -154,6 +156,45 @@ public:
         GRAMMARINATOR_LOG_TRACE("{} not found in tree pool", quantified_key.format());
         continue;
       }
+    }
+    GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+    return nullptr;
+  }
+
+  // Replace a whole quantifier node with a compatible one from the pool.
+  runtime::Rule* replace_quantifier_from_pool(runtime::Individual* individual) {
+    auto root = individual->root();
+    auto annot = individual->annotations();
+
+    std::vector<std::tuple<runtime::Annotations::NodeKey, runtime::Rule*>> options;
+    for (const auto& [key, quant_nodes] : annot->quants_by_name()) {
+      for (auto node : quant_nodes) {
+        options.emplace_back(key, node);
+      }
+    }
+
+    const auto& node_info = annot->node_info();
+    int root_tokens = node_info.at(root).tokens;
+    std::shuffle(options.begin(), options.end(), util::random_engine);
+    for (auto& [rule_name, node] : options) {
+      int node_level = node_info.at(node).level;
+      int node_tokens = node_info.at(node).tokens;
+      auto indiv = static_cast<SubTreePopulation*>(this->population)->select_by_type(rule_name,
+                                                                                     this->limit.depth - node_level,
+                                                                                     this->limit.tokens - (root_tokens - node_tokens));
+      if (!indiv) {
+        GRAMMARINATOR_LOG_TRACE("{} not found in tree pool", rule_name.format());
+        continue;
+      }
+      if (indiv->root()->equalTokens(*node)) {
+        delete indiv;
+        continue;
+      }
+      this->print_mutator("[{}] {}", __func__, rule_name);
+      node->replace(indiv->root());
+      delete node;
+      delete indiv;
+      return root;
     }
     GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
     return nullptr;

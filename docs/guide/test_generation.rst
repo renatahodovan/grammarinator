@@ -72,6 +72,10 @@ The available creators are listed below.
      - AFL++ integration-only mutator that inserts a compatible subtree into
        a quantifier node, selecting it from a subtree pool built from
        previously generated trees.
+   * - ``replace_quantifier_from_pool()``
+     - AFL++ integration-only mutator that replaces a whole quantifier node
+       (i.e., all its repeated subtrees at once) with a compatible one chosen
+       from the subtree pool.
 
 
 ----------------
