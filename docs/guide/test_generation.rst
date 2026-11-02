@@ -29,6 +29,11 @@ The available creators are listed below.
      - Generate a new tree from scratch.
    * - :meth:`~grammarinator.tool.GeneratorTool.regenerate_rule`
      - Regenerate a randomly selected subtree of an existing test case.
+   * - :meth:`~grammarinator.tool.GeneratorTool.switch_alternative_keep_children`
+     - Regenerate a rule node so that a different alternative is chosen at a
+       randomly selected alternation, while reusing the old subtrees of the
+       rule node in place of the newly generated ones of the same rule (e.g.,
+       ``a + b`` may become ``a * b``).
    * - :meth:`~grammarinator.tool.GeneratorTool.delete_quantified`
      - Randomly remove an optional quantified subtree.
    * - :meth:`~grammarinator.tool.GeneratorTool.replicate_quantified`

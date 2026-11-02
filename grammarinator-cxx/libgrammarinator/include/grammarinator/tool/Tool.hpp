@@ -20,10 +20,12 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <deque>
 #include <format>
 #include <functional>
 #include <list>
 #include <map>
+#include <numeric>
 #include <set>
 #include <string>
 #include <tuple>
@@ -32,6 +34,57 @@
 
 namespace grammarinator {
 namespace tool {
+
+// Decision model wrapper that, in the root rule of the generation, forces
+// the given alternatives of some alternations (if they are possible) and
+// avoids an alternative of another alternation (if any other alternative is
+// possible there).
+class SwitchAlternativeModel : public runtime::Model {
+private:
+  runtime::Model* model;
+  std::string rule;
+  std::map<int, int> forced_choices;
+  int avoided_alt_idx;
+  int avoided_choice;
+
+public:
+  SwitchAlternativeModel(runtime::Model* model, const std::string& rule, const std::map<int, int>& forced_choices, int avoided_alt_idx, int avoided_choice)
+      : Model(), model(model), rule(rule), forced_choices(forced_choices), avoided_alt_idx(avoided_alt_idx), avoided_choice(avoided_choice) { }
+  SwitchAlternativeModel(const SwitchAlternativeModel& other) = delete;
+  SwitchAlternativeModel& operator=(const SwitchAlternativeModel& other) = delete;
+  SwitchAlternativeModel(SwitchAlternativeModel&& other) = delete;
+  SwitchAlternativeModel& operator=(SwitchAlternativeModel&& other) = delete;
+  ~SwitchAlternativeModel() override { delete model; }
+
+  // Apply the forced and avoided choices in the root rule, otherwise defer to
+  // the underlying model.
+  int choice(const runtime::Rule* node, int idx, const std::vector<double>& weights) override {
+    if (!node->parent && node->name == rule) {
+      auto forced_it = forced_choices.find(idx);
+      if (forced_it != forced_choices.end() && static_cast<size_t>(forced_it->second) < weights.size() && weights[forced_it->second] > 0.0) {
+        return forced_it->second;
+      }
+      if (idx == avoided_alt_idx && static_cast<size_t>(avoided_choice) < weights.size()) {
+        std::vector<double> avoiding_weights(weights);
+        avoiding_weights[avoided_choice] = 0.0;
+        if (std::accumulate(avoiding_weights.begin(), avoiding_weights.end(), 0.0) > 0.0) {
+          return model->choice(node, idx, avoiding_weights);
+        }
+      }
+    }
+    return model->choice(node, idx, weights);
+  }
+
+  // Defer to the underlying model.
+  bool quantify(const runtime::Rule* node, int idx, int cnt, int start, int stop, double prob = 0.5) override {
+    return model->quantify(node, idx, cnt, start, stop, prob);
+  }
+
+  // Defer to the underlying model.
+  std::string charset(const runtime::Rule* node, int idx, const std::vector<std::string>& chars) override {
+    return model->charset(node, idx, chars);
+  }
+};
 
 template<class GeneratorFactoryClass>
 class Tool {
@@ -81,6 +134,7 @@ public:
     }
     if (mutate) {
       allow_creator(mutators, "regenerate_rule", [this](auto i1, auto i2) { return regenerate_rule(i1); });
+      allow_creator(mutators, "switch_alternative_keep_children", [this](auto i1, auto i2) { return switch_alternative_keep_children(i1); });
       allow_creator(mutators, "delete_quantified", [this](auto i1, auto i2) { return delete_quantified(i1); });
       allow_creator(mutators, "replicate_quantified", [this](auto i1, auto i2) { return replicate_quantified(i1); });
       allow_creator(mutators, "replicate_with_variation", [this](auto i1, auto i2) { return replicate_with_variation(i1); });
@@ -284,6 +338,128 @@ public:
       return individual->root();
     }
 
+    GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+    return nullptr;
+  }
+
+  // Regenerate a rule node so that a different alternative is chosen at one
+  // of its alternations, and put the old rule children of the node in place of
+  // the newly generated ones of the same rule (e.g., a + b -> a * b).
+  runtime::Rule* switch_alternative_keep_children(runtime::Individual* individual = nullptr) {
+    individual = ensure_individual(individual);
+    auto root = individual->root();
+    auto annot = individual->annotations();
+    const auto& node_info = annot->node_info();
+
+    // Only alternatives are considered that are below their rule node only
+    // via other alternatives (and not via quantifiers). So, if the choices
+    // of these ancestor alternatives are kept when the rule is regenerated,
+    // the alternation of the selected alternative is reached exactly once.
+    int root_tokens = node_info.at(root).tokens;
+    std::vector<runtime::UnparserRuleAlternative*> options;
+    for (const auto& [key, nodes] : annot->nodes_by_name()) {
+      if (key.type != runtime::Annotations::NodeKey::AlternativeKey) {
+        continue;
+      }
+      for (auto node : nodes) {
+        auto rule_node = node->parent;
+        while (rule_node->type == runtime::Rule::UnparserRuleAlternativeType) {
+          rule_node = rule_node->parent;
+        }
+        if (rule_node == root || rule_node->type != runtime::Rule::UnparserRuleType) {
+          continue;
+        }
+        auto rule_size_it = generator_factory._rule_sizes.find(rule_node->name);
+        if (rule_size_it != generator_factory._rule_sizes.end()
+            && node_info.at(rule_node).level + rule_size_it->second.depth < limit.depth
+            && root_tokens - node_info.at(rule_node).tokens + rule_size_it->second.tokens < limit.tokens) {
+          options.push_back(static_cast<runtime::UnparserRuleAlternative*>(node));
+        }
+      }
+    }
+
+    // Rule nodes below a rule node that are not below another rule node.
+    auto rule_children = [](const auto& self, runtime::Rule* node, std::vector<runtime::Rule*>& children) -> void {
+      for (auto child : static_cast<runtime::ParentRule*>(node)->children) {
+        if (child->type == runtime::Rule::UnparserRuleType || child->type == runtime::Rule::UnlexerRuleType) {
+          if (child->type != runtime::Rule::UnlexerRuleType || !static_cast<runtime::UnlexerRule*>(child)->immutable) {
+            children.push_back(child);
+          }
+        } else {
+          self(self, child, children);
+        }
+      }
+    };
+
+    // The alternative node of the given alternation below a rule node, if it is not below another rule node.
+    auto find_alternative = [](const auto& self, runtime::Rule* node, int alt_idx) -> runtime::UnparserRuleAlternative* {
+      for (auto child : static_cast<runtime::ParentRule*>(node)->children) {
+        if (child->type == runtime::Rule::UnparserRuleAlternativeType && static_cast<runtime::UnparserRuleAlternative*>(child)->alt_idx == alt_idx) {
+          return static_cast<runtime::UnparserRuleAlternative*>(child);
+        }
+        if (child->type != runtime::Rule::UnparserRuleType && child->type != runtime::Rule::UnlexerRuleType) {
+          if (auto found = self(self, child, alt_idx)) {
+            return found;
+          }
+        }
+      }
+      return nullptr;
+    };
+
+    std::shuffle(options.begin(), options.end(), util::random_engine);
+    for (auto alt_node : options) {
+      std::map<int, int> forced_choices;
+      auto rule_node = alt_node->parent;
+      while (rule_node->type == runtime::Rule::UnparserRuleAlternativeType) {
+        forced_choices[static_cast<runtime::UnparserRuleAlternative*>(rule_node)->alt_idx] = static_cast<runtime::UnparserRuleAlternative*>(rule_node)->idx;
+        rule_node = rule_node->parent;
+      }
+      runtime::RuleSize reserve(node_info.at(rule_node).level, root_tokens - node_info.at(rule_node).tokens);
+      auto new_rule_node = generate(rule_node->name, reserve, [rule_node, &forced_choices, alt_node](runtime::Model* model) {
+        return new SwitchAlternativeModel(model, rule_node->name, forced_choices, alt_node->alt_idx, alt_node->idx);
+      });
+
+      auto new_alt_node = find_alternative(find_alternative, new_rule_node, alt_node->alt_idx);
+      if (!new_alt_node || new_alt_node->idx == alt_node->idx) {
+        delete new_rule_node;
+        continue;
+      }
+
+      // Put the old rule children in place of the new ones of the same rule,
+      // in order, as long as the token limit allows.
+      std::vector<runtime::Rule*> old_children;
+      rule_children(rule_children, rule_node, old_children);
+      std::map<std::string, std::deque<runtime::Rule*>> old_children_by_name;
+      for (auto old_child : old_children) {
+        old_children_by_name[old_child->name].push_back(old_child);
+      }
+
+      runtime::Annotations new_annot(new_rule_node);
+      const auto& new_node_info = new_annot.node_info();
+      int tokens = root_tokens - node_info.at(rule_node).tokens + new_node_info.at(new_rule_node).tokens;
+      std::vector<runtime::Rule*> new_children;
+      rule_children(rule_children, new_rule_node, new_children);
+      for (auto new_child : new_children) {
+        auto& candidates = old_children_by_name[new_child->name];
+        if (candidates.empty()) {
+          continue;
+        }
+        auto old_child = candidates.front();
+        int new_tokens = tokens - new_node_info.at(new_child).tokens + node_info.at(old_child).tokens;
+        if (new_tokens > limit.tokens) {
+          continue;
+        }
+        candidates.pop_front();
+        new_child->replace(old_child);
+        delete new_child;
+        tokens = new_tokens;
+      }
+
+      print_mutator("{}: {}, {}, {}", __func__, rule_node->name, alt_node->alt_idx, alt_node->idx);
+      rule_node->replace(new_rule_node);
+      delete rule_node;
+      return root;
+    }
     GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
     return nullptr;
   }
