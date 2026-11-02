@@ -34,6 +34,9 @@ The available creators are listed below.
    * - :meth:`~grammarinator.tool.GeneratorTool.replicate_quantified`
      - Replicate a repeatable subtree multiple times at random sibling
        positions.
+   * - :meth:`~grammarinator.tool.GeneratorTool.replicate_with_variation`
+     - Replicate a repeatable subtree multiple times at random sibling
+       positions, and regenerate a random rule node in each copy.
    * - :meth:`~grammarinator.tool.GeneratorTool.shuffle_quantifieds`
      - Shuffle the subtrees of a randomly chosen quantifier node.
    * - :meth:`~grammarinator.tool.GeneratorTool.hoist_rule`

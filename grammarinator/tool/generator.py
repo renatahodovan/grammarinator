@@ -21,7 +21,7 @@ import xxhash
 
 from inators import log as logging
 
-from ..runtime import Generator, DefaultModel, Individual, Listener, Model, ParentRule, Population, Rule, RuleSize, UnlexerRule, UnparserRule, WeightedModel
+from ..runtime import Annotations, Generator, DefaultModel, Individual, Listener, Model, ParentRule, Population, Rule, RuleSize, UnlexerRule, UnparserRule, UnparserRuleQuantifier, WeightedModel
 
 logger = logging.getLogger(__name__)
 
@@ -262,6 +262,7 @@ class GeneratorTool:
             self._allow_creator(self._mutators, "regenerate_rule", self.regenerate_rule)
             self._allow_creator(self._mutators, "delete_quantified", self.delete_quantified)
             self._allow_creator(self._mutators, "replicate_quantified", self.replicate_quantified)
+            self._allow_creator(self._mutators, "replicate_with_variation", self.replicate_with_variation)
             self._allow_creator(self._mutators, "shuffle_quantifieds", self.shuffle_quantifieds)
             self._allow_creator(self._mutators, "hoist_rule", self.hoist_rule)
             self._allow_creator(self._mutators, "pump_recursion", self.pump_recursion)
@@ -666,6 +667,78 @@ class GeneratorTool:
             return root
         logger.trace('%s failed.', self.replicate_quantified.__name__)
         return None
+
+    def replicate_with_variation(self, individual: Individual | None = None, _=None) -> Rule | None:
+        """
+        Select a quantified sub-tree randomly and insert copies of it if the
+        maximum quantification count is not reached yet, similarly to
+        :meth:`replicate_quantified`. However, a randomly selected rule node is
+        re-generated in each copy, so that the copies differ from each other.
+
+        :param individual: The population item to be mutated.
+        :return: The root of the modified tree.
+        """
+        individual = self._ensure_individual(individual)
+        root, annot = individual.root, individual.annotations
+        assert root is not None
+        root_options = [node for node in annot.quants if node.stop > len(node.children)]
+        root_tokens = annot.node_tokens[root]
+        node_options = [child for root in root_options for child in root.children if
+                        root_tokens < root_tokens + annot.node_tokens[child] <= self._limit.tokens]
+        if not node_options:
+            logger.trace('%s failed.', self.replicate_with_variation.__name__)
+            return None
+
+        node_to_repeat = random.choice(node_options)
+        parent = node_to_repeat.parent
+        assert isinstance(parent, UnparserRuleQuantifier)
+        node_level = annot.node_levels[node_to_repeat]
+        node_tokens = annot.node_tokens[node_to_repeat]
+        max_repeat = (self._limit.tokens - root_tokens) // node_tokens if self._limit.tokens != RuleSize.max.tokens else 1
+        # Draw the number of copies log-uniformly: small numbers are likely, but large ones remain possible.
+        repeat = min(int(max_repeat), int(math.exp(random.uniform(0, math.log(max_repeat + 1))))) if max_repeat > 1 else 1
+        inserted = 0
+        for _ in range(repeat):
+            if root_tokens + node_tokens > self._limit.tokens:
+                break
+            copy = deepcopy(node_to_repeat)
+
+            # Regenerate a random rule node in each copy to make the copies
+            # differ. As regeneration may give back the same tokens (e.g., for
+            # literals), a few rule nodes are tried. If none of them changes,
+            # no more copies are inserted.
+            copy_annot = Annotations(copy)
+            variants = []
+            for (rule_name,), nodes in copy_annot.rules_by_name.items():
+                rule_size = self._generator_factory._rule_sizes.get(rule_name)
+                if rule_size is None:
+                    continue
+                for node in nodes:
+                    if (node_level + copy_annot.node_levels[node] + rule_size.depth < self._limit.depth
+                            and root_tokens + node_tokens - copy_annot.node_tokens[node] + rule_size.tokens < self._limit.tokens):
+                        variants.append(node)
+            varied = False
+            for varied_node in random.sample(variants, k=min(len(variants), 3)):
+                varied_tokens = copy_annot.node_tokens[varied_node]
+                reserve = RuleSize(depth=node_level + copy_annot.node_levels[varied_node],
+                                   tokens=root_tokens + node_tokens - varied_tokens)
+                new_node = self.generate(rule=varied_node.name, reserve=reserve)
+                if new_node.equalTokens(varied_node):
+                    continue
+                varied_node.replace(new_node)
+                root_tokens += node_tokens + Annotations(new_node).node_tokens[new_node] - varied_tokens
+                varied = True
+                break
+            if not varied:
+                break
+
+            parent.insert_child(idx=random.randint(0, len(parent.children)), node=copy)
+            inserted += 1
+        if not inserted:
+            logger.trace('%s failed.', self.replicate_with_variation.__name__)
+            return None
+        self.print_mutator('{}: {}, {}, {}', self.replicate_with_variation.__name__, node_to_repeat.rule_name, parent.idx, inserted)
+        return root
 
     def shuffle_quantifieds(self, individual: Individual | None = None, _=None) -> Rule | None:
         """

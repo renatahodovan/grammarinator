@@ -83,6 +83,7 @@ public:
       allow_creator(mutators, "regenerate_rule", [this](auto i1, auto i2) { return regenerate_rule(i1); });
       allow_creator(mutators, "delete_quantified", [this](auto i1, auto i2) { return delete_quantified(i1); });
       allow_creator(mutators, "replicate_quantified", [this](auto i1, auto i2) { return replicate_quantified(i1); });
+      allow_creator(mutators, "replicate_with_variation", [this](auto i1, auto i2) { return replicate_with_variation(i1); });
       allow_creator(mutators, "shuffle_quantifieds", [this](auto i1, auto i2) { return shuffle_quantifieds(i1); });
       allow_creator(mutators, "hoist_rule", [this](auto i1, auto i2) { return hoist_rule(i1); });
       allow_creator(mutators, "pump_recursion", [this](auto i1, auto i2) { return pump_recursion(i1); });
@@ -480,6 +481,95 @@ public:
 
     GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
     return nullptr;
+  }
+
+  // Insert copies of a quantified subtree into its quantifier (like
+  // replicate_quantified), but regenerate a rule node in each copy.
+  runtime::Rule* replicate_with_variation(runtime::Individual* individual = nullptr) {
+    individual = ensure_individual(individual);
+    auto root = individual->root();
+    auto annot = individual->annotations();
+    const auto& node_info = annot->node_info();
+
+    int root_tokens = node_info.at(root).tokens;
+    std::vector<runtime::Rule*> options;
+    for (const auto& [quant_id, quant_nodes] : annot->quants_by_name()) {
+      for (auto node : quant_nodes) {
+        auto quant_node = static_cast<runtime::UnparserRuleQuantifier*>(node);
+        if (quant_node->stop > quant_node->children.size()) {
+          for (auto child : quant_node->children) {
+            int child_tokens = node_info.at(child).tokens;
+            if (child_tokens > 0 && root_tokens + child_tokens <= limit.tokens) {
+              options.push_back(child);
+            }
+          }
+        }
+      }
+    }
+    if (options.empty()) {
+      GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+      return nullptr;
+    }
+
+    auto node_to_repeat = options[util::random_int<size_t>(0, options.size() - 1)];
+    auto parent = static_cast<runtime::UnparserRuleQuantifier*>(node_to_repeat->parent);
+    int node_level = node_info.at(node_to_repeat).level;
+    int node_tokens = node_info.at(node_to_repeat).tokens;
+    int max_repeat = limit.tokens != runtime::RuleSize::max().tokens ? (limit.tokens - root_tokens) / node_tokens : 1;
+    // Draw the number of copies log-uniformly: small numbers are likely, but large ones remain possible.
+    int repeat = max_repeat > 1 ? std::min(max_repeat, static_cast<int>(std::exp(util::random_real(0.0, std::log(max_repeat + 1.0))))) : 1;
+    int inserted = 0;
+    for (int i = 0; i < repeat && root_tokens + node_tokens <= limit.tokens; ++i) {
+      auto copy = node_to_repeat->clone();
+
+      // Regenerate a random rule node in each copy to make the copies differ.
+      // As regeneration may give back the same tokens (e.g., for literals), a
+      // few rule nodes are tried. If none of them changes, no more copies are
+      // inserted.
+      runtime::Annotations copy_annot(copy);
+      const auto& copy_info = copy_annot.node_info();
+      std::vector<runtime::Rule*> variants;
+      for (const auto& [node_id, nodes] : copy_annot.rules_by_name()) {
+        auto rule_size_it = generator_factory._rule_sizes.find(node_id.name);
+        if (rule_size_it == generator_factory._rule_sizes.end()) {
+          continue;
+        }
+        for (auto node : nodes) {
+          if (node_level + copy_info.at(node).level + rule_size_it->second.depth < limit.depth
+              && root_tokens + node_tokens - copy_info.at(node).tokens + rule_size_it->second.tokens < limit.tokens) {
+            variants.push_back(node);
+          }
+        }
+      }
+      std::shuffle(variants.begin(), variants.end(), util::random_engine);
+      bool varied = false;
+      for (size_t j = 0; j < variants.size() && j < 3 && !varied; ++j) {
+        auto varied_node = variants[j];
+        int varied_tokens = copy_info.at(varied_node).tokens;
+        auto new_node = generate(varied_node->name, runtime::RuleSize(node_level + copy_info.at(varied_node).level, root_tokens + node_tokens - varied_tokens));
+        if (new_node->equalTokens(*varied_node)) {
+          delete new_node;
+          continue;
+        }
+        varied_node->replace(new_node);
+        delete varied_node;
+        root_tokens += node_tokens + runtime::Annotations(new_node).node_info().at(new_node).tokens - varied_tokens;
+        varied = true;
+      }
+      if (!varied) {
+        delete copy;
+        break;
+      }
+
+      parent->insert_child(util::random_int<size_t>(0, parent->children.size() - 1), copy);
+      inserted++;
+    }
+    if (!inserted) {
+      GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+      return nullptr;
+    }
+    print_mutator("{}: {}, {}, {}", __func__, node_to_repeat->rule_name(), parent->idx, inserted);
+    return root;
   }
 
   runtime::Rule* shuffle_quantifieds(runtime::Individual* individual = nullptr) {
