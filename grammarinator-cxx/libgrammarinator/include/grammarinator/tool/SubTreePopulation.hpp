@@ -79,13 +79,18 @@ private:
     runtime::Annotations::NodeKey key{""};
     runtime::RuleSize size{};
     int refcount{0};
+    bool self_embedding{false};  // the node has a descendant of the same rule
+    int hole_level{0};  // the fewest levels between the node and such a descendant
+    int wrap_tokens{0};  // the fewest tokens of the node outside such a descendant
     size_t pos{0};  // position among the candidates of the node's type
+    size_t wrap_pos{0};  // position among the self-embedding candidates of the node's type (if self-embedding)
   };
 
   std::unordered_map<const runtime::Rule*, RuleData> rule_data_;
   std::vector<runtime::Rule*> nodes_;
   std::unordered_map<XXH64_hash_t, runtime::Rule*> node_by_hash_;
   std::map<runtime::Annotations::NodeKey, Candidates> nodes_by_name_;
+  std::map<runtime::Annotations::NodeKey, Candidates> wrappers_by_name_;  // the self-embedding nodes only
   std::map<runtime::WeightedModel::AltMapKey, int> alt_counts_;
 
   static char encode_kind(runtime::Rule::RuleType t) {
@@ -171,7 +176,10 @@ private:
       auto& data = rule_data_.at(node);
       double old_weight = weight(data);
       data.refcount++;
-      nodes_by_name_.at(data.key).change_weight(data.pos, weight(data) - old_weight);
+      double delta = weight(data) - old_weight;
+      nodes_by_name_.at(data.key).change_weight(data.pos, delta);
+      if (data.self_embedding)
+        wrappers_by_name_.at(data.key).change_weight(data.wrap_pos, delta);
 
       if (node->type != runtime::Rule::UnlexerRuleType)
         for (auto* child : static_cast<const runtime::ParentRule*>(node)->children)
@@ -211,6 +219,11 @@ private:
     auto& candidates = nodes_by_name_[data.key];
     data.pos = candidates.nodes.size();
     candidates.add(node, weight(data));
+    if (data.self_embedding) {
+      auto& wrap_candidates = wrappers_by_name_[data.key];
+      data.wrap_pos = wrap_candidates.nodes.size();
+      wrap_candidates.add(node, weight(data));
+    }
     if (node->type == runtime::Rule::UnparserRuleAlternativeType) {
       alt_counts_[alt_key(node, data.key)]++;
     }
@@ -257,6 +270,21 @@ public:
     for (auto& [node, info] : annot.node_info()) {
       rule_data_.at(node).size.depth = info.depth;
       rule_data_.at(node).size.tokens = info.tokens;
+      if (node->type == runtime::Rule::UnparserRuleType) {
+        for (runtime::Rule* parent = node->parent; parent; parent = parent->parent) {
+          if (parent->name == node->name) {
+            auto& data = rule_data_.at(parent);
+            const auto& parent_info = annot.node_info().at(parent);
+            int hole_level = info.level - parent_info.level;
+            int wrap_tokens = parent_info.tokens - info.tokens;
+            if (!data.self_embedding || hole_level < data.hole_level)
+              data.hole_level = hole_level;
+            if (!data.self_embedding || wrap_tokens < data.wrap_tokens)
+              data.wrap_tokens = wrap_tokens;
+            data.self_embedding = true;
+          }
+        }
+      }
     }
 
     intern_node(root);
@@ -270,19 +298,26 @@ public:
   // Number of distinct subtrees in the pool per (rule name, alternation index, alternative index).
   const std::map<runtime::WeightedModel::AltMapKey, int>& alt_counts() const { return alt_counts_; }
 
-  runtime::Individual* select_by_type(runtime::Annotations::NodeKey type_name, int max_depth, int max_tokens) {
+  // Select a subtree of the given type within the size limits (and
+  // optionally, only from those that can wrap a subtree within the budget
+  // given in wrap: that embed their own rule at most wrap->depth levels deep
+  // and with at most wrap->tokens other tokens).
+  runtime::Individual* select_by_type(runtime::Annotations::NodeKey type_name, int max_depth, int max_tokens, const runtime::RuleSize* wrap = nullptr) {
     // The budgets are negative if the recipient tree is already over the limits.
     if (max_depth < 0 || max_tokens < 0)
       return nullptr;
-    auto it = nodes_by_name_.find(type_name);
-    if (it == nodes_by_name_.end())
+    // Wrappers come from a separate index, so that the other nodes are not scanned.
+    const auto& index = wrap ? wrappers_by_name_ : nodes_by_name_;
+    auto it = index.find(type_name);
+    if (it == index.end())
       return nullptr;
     const auto& candidates = it->second;
     const auto& candidate_nodes = candidates.nodes;
 
-    // Check whether a candidate stays within the recipient's size limits.
-    auto fits = [max_depth, max_tokens](const RuleData& data) {
-      return data.size.depth <= max_depth && data.size.tokens <= max_tokens;
+    // Check whether a candidate stays within the recipient's size limits
+    // (and whether it can wrap a subtree within the wrap budget).
+    auto fits = [max_depth, max_tokens, wrap](const RuleData& data) {
+      return data.size.depth <= max_depth && data.size.tokens <= max_tokens && (!wrap || (data.self_embedding && data.hole_level <= wrap->depth && data.wrap_tokens <= wrap->tokens));
     };
 
     // Draw a candidate by weight and accept it if it fits. This draws from the

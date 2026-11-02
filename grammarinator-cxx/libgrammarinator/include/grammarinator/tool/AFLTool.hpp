@@ -60,6 +60,7 @@ public:
     this->allow_creator(this->mutators, "replace_from_pool", [this](auto i1, auto i2) { return replace_from_pool(i1); });
     this->allow_creator(this->mutators, "insert_quantified_from_pool", [this](auto i1, auto i2) { return insert_quantified_from_pool(i1); });
     this->allow_creator(this->mutators, "replace_quantifier_from_pool", [this](auto i1, auto i2) { return replace_quantifier_from_pool(i1); });
+    this->allow_creator(this->mutators, "wrap_from_pool", [this](auto i1, auto i2) { return wrap_from_pool(i1); });
     this->allow_creator(this->mutators, "regenerate_rare", [this](auto i1, auto i2) { return regenerate_rare(i1); });
 
     // Count the failed attempts of every mutator, and measure its time,
@@ -197,6 +198,79 @@ public:
       node->replace(indiv->root());
       delete node;
       delete indiv;
+      return root;
+    }
+    GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+    return nullptr;
+  }
+
+  // Wrap a node into a pool subtree of the same rule that embeds the rule
+  // again, in place of the embedded occurrence.
+  runtime::Rule* wrap_from_pool(runtime::Individual* individual) {
+    auto root = individual->root();
+    auto annot = individual->annotations();
+
+    std::vector<std::tuple<runtime::Annotations::NodeKey, runtime::Rule*>> options;
+    for (const auto& [key, nodes] : annot->rules_by_name()) {
+      for (auto node : nodes) {
+        if (node->type == runtime::Rule::UnparserRuleType) {
+          options.emplace_back(key, node);
+        }
+      }
+    }
+
+    const auto& node_info = annot->node_info();
+    int root_tokens = node_info.at(root).tokens;
+    // Wrapping never removes tokens, so a tree that is already over the token
+    // limit cannot be wrapped.
+    if (root_tokens > this->limit.tokens) {
+      GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+      return nullptr;
+    }
+    std::shuffle(options.begin(), options.end(), util::random_engine);
+    for (auto& [rule_name, node] : options) {
+      int node_level = node_info.at(node).level;
+      int node_depth = node_info.at(node).depth;
+      int node_tokens = node_info.at(node).tokens;
+      // Select a subtree of the same rule from the pool that embeds the rule
+      // again, put it in place of the node, and put the node in place of
+      // one of the embedded occurrences. The level of the occurrence and the
+      // tokens around it have to fit into the limits, too.
+      runtime::RuleSize wrap_budget(this->limit.depth - node_level - node_depth, this->limit.tokens - root_tokens);
+      auto indiv = static_cast<SubTreePopulation*>(this->population)->select_by_type(rule_name,
+                                                                                     this->limit.depth - node_level,
+                                                                                     this->limit.tokens - (root_tokens - node_tokens),
+                                                                                     &wrap_budget);
+      if (!indiv) {
+        GRAMMARINATOR_LOG_TRACE("{} not found in tree pool", rule_name.format());
+        continue;
+      }
+
+      auto wrapper = indiv->root();
+      auto wrapper_annot = indiv->annotations();
+      const auto& wrapper_info = wrapper_annot->node_info();
+      int wrapper_tokens = wrapper_info.at(wrapper).tokens;
+      std::vector<runtime::Rule*> holes;
+      auto holes_it = wrapper_annot->rules_by_name().find(rule_name);
+      if (holes_it != wrapper_annot->rules_by_name().end()) {
+        for (auto hole : holes_it->second) {
+          if (node_level + wrapper_info.at(hole).level + node_depth <= this->limit.depth
+              && root_tokens + wrapper_tokens - wrapper_info.at(hole).tokens <= this->limit.tokens) {
+            holes.push_back(hole);
+          }
+        }
+      }
+      if (holes.empty()) {
+        delete indiv;
+        continue;
+      }
+
+      auto hole = holes[util::random_int<size_t>(0, holes.size() - 1)];
+      this->print_mutator("[{}] {}", __func__, rule_name);
+      node->replace(wrapper);
+      delete indiv;
+      hole->replace(node);
+      delete hole;
       return root;
     }
     GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);

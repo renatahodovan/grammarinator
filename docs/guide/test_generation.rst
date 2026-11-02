@@ -83,6 +83,11 @@ The available creators are listed below.
      - AFL++ integration-only mutator that replaces a whole quantifier node
        (i.e., all its repeated subtrees at once) with a compatible one chosen
        from the subtree pool.
+   * - ``wrap_from_pool()``
+     - AFL++ integration-only mutator that selects a subtree from the subtree
+       pool that has the same rule as a random node of the test case and also
+       contains that rule again, puts it in place of the node, and puts the
+       node in place of the inner occurrence.
    * - ``regenerate_rare()``
      - AFL++ integration-only mutator that regenerates a random subtree like
        ``regenerate_rule()``, but prefers the alternatives that are the least
