@@ -85,6 +85,7 @@ public:
       allow_creator(mutators, "replicate_quantified", [this](auto i1, auto i2) { return replicate_quantified(i1); });
       allow_creator(mutators, "shuffle_quantifieds", [this](auto i1, auto i2) { return shuffle_quantifieds(i1); });
       allow_creator(mutators, "hoist_rule", [this](auto i1, auto i2) { return hoist_rule(i1); });
+      allow_creator(mutators, "pump_recursion", [this](auto i1, auto i2) { return pump_recursion(i1); });
       allow_creator(mutators, "swap_local_nodes", [this](auto i1, auto i2) { return swap_local_nodes(i1); });
       // copy_local_node is disabled: it is slow and rarely finds new coverage.
       // allow_creator(mutators, "copy_local_node", [this](auto i1, auto i2) { return copy_local_node(i1); });
@@ -525,6 +526,83 @@ public:
           }
           parent = parent->parent;
         }
+      }
+    }
+    GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+    return nullptr;
+  }
+
+  // Repeat the part of the tree between two nodes of the same rule in an
+  // ancestor-descendant relationship, nested into each other (the inverse of
+  // hoist_rule).
+  runtime::Rule* pump_recursion(runtime::Individual* individual = nullptr) {
+    individual = ensure_individual(individual);
+    auto root = individual->root();
+    auto annot = individual->annotations();
+    const auto& node_info = annot->node_info();
+
+    int root_tokens = node_info.at(root).tokens;
+    std::vector<runtime::Rule*> rules = annot->rules();
+    std::shuffle(rules.begin(), rules.end(), util::random_engine);
+    for (auto rule_node : rules) {
+      if (rule_node->type != runtime::Rule::UnparserRuleType) {
+        continue;
+      }
+
+      std::vector<runtime::Rule*> ancestors;
+      for (runtime::Rule* parent = rule_node->parent; parent; parent = parent->parent) {
+        if (parent->name == rule_node->name) {
+          ancestors.push_back(parent);
+        }
+      }
+      std::shuffle(ancestors.begin(), ancestors.end(), util::random_engine);
+      for (auto ancestor : ancestors) {
+        // The ring is the part of the ancestor's subtree that is not covered
+        // by the descendant. Every pump nests one more copy of the ring
+        // between the descendant and its original position.
+        int ring_levels = node_info.at(rule_node).level - node_info.at(ancestor).level;
+        int ring_tokens = node_info.at(ancestor).tokens - node_info.at(rule_node).tokens;
+        int depth_budget = limit.depth - node_info.at(rule_node).level - node_info.at(ancestor).depth;
+        if (ring_tokens <= 0 || depth_budget < 0 || root_tokens + ring_tokens > limit.tokens) {
+          continue;
+        }
+        int max_pump = 0;
+        if (limit.depth != runtime::RuleSize::max().depth) {
+          max_pump = depth_budget / ring_levels + 1;
+        }
+        if (limit.tokens != runtime::RuleSize::max().tokens) {
+          int token_pump = (limit.tokens - root_tokens) / ring_tokens;
+          max_pump = max_pump > 0 ? std::min(max_pump, token_pump) : token_pump;
+        }
+        int pump = max_pump > 1 ? std::min(max_pump, static_cast<int>(std::exp(util::random_real(0.0, std::log(max_pump + 1.0))))) : 1;
+
+        std::vector<size_t> path;
+        for (runtime::Rule* node = rule_node; node != ancestor; node = node->parent) {
+          path.push_back(std::find(node->parent->children.begin(), node->parent->children.end(), node) - node->parent->children.begin());
+        }
+        std::reverse(path.begin(), path.end());
+
+        runtime::Rule* outer_ring = nullptr;
+        runtime::Rule* hole = nullptr;
+        for (int i = 0; i < pump; ++i) {
+          auto ring = ancestor->clone();
+          auto ring_hole = ring;
+          for (auto idx : path) {
+            ring_hole = static_cast<runtime::ParentRule*>(ring_hole)->children[idx];
+          }
+          if (!outer_ring) {
+            outer_ring = ring;
+          } else {
+            hole->replace(ring);
+            delete hole;
+          }
+          hole = ring_hole;
+        }
+        rule_node->replace(outer_ring);
+        hole->replace(rule_node);
+        delete hole;
+        print_mutator("{}: {}, {}", __func__, rule_node->name, pump);
+        return root;
       }
     }
     GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);

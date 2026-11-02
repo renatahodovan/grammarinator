@@ -264,6 +264,7 @@ class GeneratorTool:
             self._allow_creator(self._mutators, "replicate_quantified", self.replicate_quantified)
             self._allow_creator(self._mutators, "shuffle_quantifieds", self.shuffle_quantifieds)
             self._allow_creator(self._mutators, "hoist_rule", self.hoist_rule)
+            self._allow_creator(self._mutators, "pump_recursion", self.pump_recursion)
             self._allow_creator(self._mutators, "swap_local_nodes", self.swap_local_nodes)
             # copy_local_node is disabled: it is slow and rarely finds new coverage.
             # self._allow_creator(self._mutators, "copy_local_node", self.copy_local_node)
@@ -705,6 +706,72 @@ class GeneratorTool:
                     return root
                 parent = parent.parent
         logger.trace('%s failed.', self.hoist_rule.__name__)
+        return None
+
+    def pump_recursion(self, individual: Individual | None = None, _=None) -> Rule | None:
+        """
+        Select two rule nodes from the input individual which share the same
+        rule name and are in ancestor-descendant relationship, and repeat the
+        part of the ancestor's sub-tree that is not covered by the descendant
+        (i.e., the ring between them) a random number of times, nesting the
+        copies into each other. The descendant gets into the innermost copy.
+        This is the inverse of :meth:`hoist_rule`.
+
+        :param individual: The population item to be mutated.
+        :return: The root of the pumped tree.
+        """
+        individual = self._ensure_individual(individual)
+        root, annot = individual.root, individual.annotations
+        assert root is not None
+        root_tokens = annot.node_tokens[root]
+        for rule in random.sample(annot.rules, k=len(annot.rules)):
+            if not isinstance(rule, UnparserRule):
+                continue
+
+            ancestors = []
+            parent = rule.parent
+            while parent:
+                if parent.name == rule.name:
+                    ancestors.append(parent)
+                parent = parent.parent
+
+            for ancestor in random.sample(ancestors, k=len(ancestors)):
+                ring_levels = annot.node_levels[rule] - annot.node_levels[ancestor]
+                ring_tokens = annot.node_tokens[ancestor] - annot.node_tokens[rule]
+                depth_budget = self._limit.depth - annot.node_levels[rule] - annot.node_depths[ancestor]
+                if ring_tokens <= 0 or depth_budget < 0 or root_tokens + ring_tokens > self._limit.tokens:
+                    continue
+                max_pump = 0
+                if self._limit.depth != RuleSize.max.depth:
+                    max_pump = int(depth_budget // ring_levels) + 1
+                if self._limit.tokens != RuleSize.max.tokens:
+                    token_pump = int((self._limit.tokens - root_tokens) // ring_tokens)
+                    max_pump = min(max_pump, token_pump) if max_pump > 0 else token_pump
+                pump = min(max_pump, int(math.exp(random.uniform(0, math.log(max_pump + 1))))) if max_pump > 1 else 1
+
+                path = []
+                node = rule
+                while node is not ancestor:
+                    path.append(node.parent.children.index(node))  # type: ignore[union-attr]
+                    node = node.parent  # type: ignore[assignment]
+                path.reverse()
+
+                outer_ring, hole = None, None
+                for _ in range(pump):
+                    ring = deepcopy(ancestor)
+                    ring_hole: Rule = ring
+                    for idx in path:
+                        ring_hole = ring_hole.children[idx]  # type: ignore[attr-defined]
+                    if outer_ring is None:
+                        outer_ring = ring
+                    else:
+                        hole.replace(ring)  # type: ignore[union-attr]
+                    hole = ring_hole
+                rule.replace(outer_ring)  # type: ignore[arg-type]
+                hole.replace(rule)  # type: ignore[union-attr]
+                self.print_mutator('{}: {}, {}', self.pump_recursion.__name__, rule.name, pump)
+                return root
+        logger.trace('%s failed.', self.pump_recursion.__name__)
         return None
 
     def unrestricted_hoist_rule(self, individual: Individual | None = None, _=None) -> Rule | None:

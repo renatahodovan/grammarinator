@@ -39,6 +39,11 @@ The available creators are listed below.
    * - :meth:`~grammarinator.tool.GeneratorTool.hoist_rule`
      - Select two nodes with the same name in an ancestor-descendant
        relationship and replace the ancestor with the descendant.
+   * - :meth:`~grammarinator.tool.GeneratorTool.pump_recursion`
+     - Select two nodes with the same name in an ancestor-descendant
+       relationship and repeat the part of the tree between them a random
+       number of times, nested into each other (the inverse of
+       ``hoist_rule``).
    * - :meth:`~grammarinator.tool.GeneratorTool.swap_local_nodes`
      - Randomly swap two compatible, non-overlapping subtrees within a single
        test case.
