@@ -86,6 +86,8 @@ public:
       allow_creator(mutators, "shuffle_quantifieds", [this](auto i1, auto i2) { return shuffle_quantifieds(i1); });
       allow_creator(mutators, "hoist_rule", [this](auto i1, auto i2) { return hoist_rule(i1); });
       allow_creator(mutators, "swap_local_nodes", [this](auto i1, auto i2) { return swap_local_nodes(i1); });
+      // copy_local_node is disabled: it is slow and rarely finds new coverage.
+      // allow_creator(mutators, "copy_local_node", [this](auto i1, auto i2) { return copy_local_node(i1); });
       allow_creator(mutators, "insert_local_node", [this](auto i1, auto i2) { return insert_local_node(i1); });
       allow_creator(mutators, "merge_names", [this](auto i1, auto i2) { return merge_names(i1); });
       if (unrestricted) {
@@ -628,6 +630,53 @@ public:
           first_node->parent = second_parent;
           second_node->parent = first_parent;
           print_mutator("{}: {}", __func__, first_node->rule_name());
+          return root;
+        }
+      }
+    }
+    GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+    return nullptr;
+  }
+
+  // Replace a node with a copy of another compatible node of the same tree.
+  runtime::Rule* copy_local_node(runtime::Individual* individual = nullptr) {
+    individual = ensure_individual(individual);
+    auto root = individual->root();
+    auto annot = individual->annotations();
+
+    std::vector<std::vector<runtime::Rule*>*> options;
+    for (auto& [key, nodes] : annot->nodes_by_name()) {
+      if (nodes.size() > 1)
+        options.push_back(&nodes);
+    }
+    if (options.size() == 0) {
+      GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+      return nullptr;
+    }
+
+    const auto& node_info = annot->node_info();
+    int root_tokens = node_info.at(root).tokens;
+    std::shuffle(options.begin(), options.end(), util::random_engine);
+    for (auto nodes : options) {
+      std::vector<runtime::Rule*> shuffled(nodes->begin(), nodes->end());
+      std::shuffle(shuffled.begin(), shuffled.end(), util::random_engine);
+
+      for (auto recipient_node : shuffled) {
+        int recipient_node_level = node_info.at(recipient_node).level;
+        int recipient_node_tokens = node_info.at(recipient_node).tokens;
+        for (auto donor_node : shuffled) {
+          if (donor_node == recipient_node
+              || recipient_node_level + node_info.at(donor_node).depth > limit.depth
+              || root_tokens - recipient_node_tokens + node_info.at(donor_node).tokens > limit.tokens
+              || recipient_node->equalTokens(*donor_node)) {
+            continue;
+          }
+
+          // The donor is cloned before the replacement, so it may be an
+          // ancestor or a descendant of the recipient.
+          print_mutator("{}: {}", __func__, recipient_node->rule_name());
+          recipient_node->replace(donor_node->clone());
+          delete recipient_node;
           return root;
         }
       }

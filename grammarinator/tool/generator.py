@@ -265,6 +265,8 @@ class GeneratorTool:
             self._allow_creator(self._mutators, "shuffle_quantifieds", self.shuffle_quantifieds)
             self._allow_creator(self._mutators, "hoist_rule", self.hoist_rule)
             self._allow_creator(self._mutators, "swap_local_nodes", self.swap_local_nodes)
+            # copy_local_node is disabled: it is slow and rarely finds new coverage.
+            # self._allow_creator(self._mutators, "copy_local_node", self.copy_local_node)
             self._allow_creator(self._mutators, "insert_local_node", self.insert_local_node)
             self._allow_creator(self._mutators, "merge_names", self.merge_names)
             if unrestricted:
@@ -793,6 +795,45 @@ class GeneratorTool:
                     self.print_mutator('{}: {}', self.swap_local_nodes.__name__, first_node.rule_name)
                     return root
         logger.trace('%s failed.', self.swap_local_nodes.__name__)
+        return None
+
+    def copy_local_node(self, individual: Individual | None = None, _=None) -> Rule | None:
+        """
+        Replace a subtree at a random position in a single test with a copy of
+        another compatible subtree (i.e., one that shares the same node name)
+        of the same test.
+
+        :param individual: The population item to be mutated
+        :return: The root of the mutated tree.
+        """
+        individual = self._ensure_individual(individual)
+        root, annot = individual.root, individual.annotations
+        assert root is not None
+        root_tokens = annot.node_tokens[root]
+
+        options: dict[tuple[str | int, ...], Sequence[Rule]] = dict(annot.nodes_by_name)
+        for _, nodes in random.sample(list(options.items()), k=len(options)):
+            # Skip node types without two instances.
+            if len(nodes) < 2:
+                continue
+
+            shuffled = random.sample(nodes, k=len(nodes))
+            for recipient_node in shuffled:
+                recipient_node_level = annot.node_levels[recipient_node]
+                recipient_node_tokens = annot.node_tokens[recipient_node]
+                for donor_node in shuffled:
+                    if (donor_node is recipient_node
+                            or recipient_node_level + annot.node_depths[donor_node] > self._limit.depth
+                            or root_tokens - recipient_node_tokens + annot.node_tokens[donor_node] > self._limit.tokens
+                            or recipient_node.equalTokens(donor_node)):
+                        continue
+
+                    # The donor is copied before the replacement, so it may be
+                    # an ancestor or a descendant of the recipient.
+                    self.print_mutator('{}: {}', self.copy_local_node.__name__, recipient_node.rule_name)
+                    recipient_node.replace(deepcopy(donor_node))
+                    return root
+        logger.trace('%s failed.', self.copy_local_node.__name__)
         return None
 
     def insert_local_node(self, individual: Individual | None = None, _=None) -> Rule | None:

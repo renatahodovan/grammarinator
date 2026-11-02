@@ -42,6 +42,9 @@ The available creators are listed below.
    * - :meth:`~grammarinator.tool.GeneratorTool.swap_local_nodes`
      - Randomly swap two compatible, non-overlapping subtrees within a single
        test case.
+   * - :meth:`~grammarinator.tool.GeneratorTool.copy_local_node`
+     - Replace a random subtree with a copy of another compatible subtree of
+       the same test case. (Currently disabled.)
    * - :meth:`~grammarinator.tool.GeneratorTool.insert_local_node`
      - Insert a randomly chosen quantified subtree into another compatible
        quantifier node, while preserving quantifier limits.
