@@ -8,6 +8,7 @@
 #ifndef GRAMMARINATOR_TOOL_TOOL_HPP
 #define GRAMMARINATOR_TOOL_TOOL_HPP
 
+#include "../runtime/Model.hpp"
 #include "../runtime/Population.hpp"
 #include "../runtime/Rule.hpp"
 #include "../util/log.hpp"
@@ -226,8 +227,13 @@ public:
     GRAMMARINATOR_LOG_DEBUG("GrammarinatorMutator [{}]", std::vformat(fmt, std::make_format_args(args...)));
   }
 
-  runtime::Rule* generate(const std::string& rule_name = "", const runtime::RuleSize& reserve = runtime::RuleSize()) {
+  runtime::Rule* generate(const std::string& rule_name = "", const runtime::RuleSize& reserve = runtime::RuleSize(),
+                          const std::function<runtime::Model*(runtime::Model*)>& wrap_model = nullptr) {
     auto generator = generator_factory(limit - reserve);
+    if (wrap_model) {
+      generator._model = wrap_model(generator._model);
+      generator._model->gen = &generator;
+    }
     std::string rn = !rule_name.empty() ? rule_name : !rule.empty() ? rule : generator_factory._default_rule;
     auto rule_it = generator._rule_fns.find(rn);
     if (rule_it == generator._rule_fns.end()) {
@@ -238,7 +244,8 @@ public:
     return (generator.*rule_it->second)(nullptr);
   }
 
-  runtime::Rule* regenerate_rule(runtime::Individual* individual = nullptr) {
+  runtime::Rule* regenerate_rule(runtime::Individual* individual = nullptr,
+                                 const std::function<runtime::Model*(runtime::Model*)>& wrap_model = nullptr) {
     individual = ensure_individual(individual);
     auto root = individual->root();
     auto annot = individual->annotations();
@@ -267,7 +274,7 @@ public:
       print_mutator("{}: {}", __func__, mutated_node->name);
       runtime::RuleSize reserve(node_info.at(mutated_node).level,
                                 root_tokens - node_info.at(mutated_node).tokens);
-      auto new_node = mutated_node->replace(generate(mutated_node->name, reserve));
+      auto new_node = mutated_node->replace(generate(mutated_node->name, reserve, wrap_model));
       delete mutated_node;
       return individual->root();
     }

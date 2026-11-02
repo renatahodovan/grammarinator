@@ -10,6 +10,7 @@
 
 #include "../runtime/Population.hpp"
 #include "../runtime/Rule.hpp"
+#include "../runtime/WeightedModel.hpp"
 #include "../util/random.hpp"
 
 #include <xxhash.h>
@@ -85,6 +86,7 @@ private:
   std::vector<runtime::Rule*> nodes_;
   std::unordered_map<XXH64_hash_t, runtime::Rule*> node_by_hash_;
   std::map<runtime::Annotations::NodeKey, Candidates> nodes_by_name_;
+  std::map<runtime::WeightedModel::AltMapKey, int> alt_counts_;
 
   static char encode_kind(runtime::Rule::RuleType t) {
     switch (t) {
@@ -178,6 +180,12 @@ private:
     dfs(root);
   }
 
+  // Key of an alternative node in the alternative counts.
+  static runtime::WeightedModel::AltMapKey alt_key(const runtime::Rule* node, const runtime::Annotations::NodeKey& key) {
+    const auto* alt = static_cast<const runtime::UnparserRuleAlternative*>(node);
+    return {key.name, alt->alt_idx, alt->idx};
+  }
+
   // Selection weight of a node, preferring the nodes that are shared by fewer
   // trees.
   static double weight(const RuleData& data) {
@@ -203,6 +211,9 @@ private:
     auto& candidates = nodes_by_name_[data.key];
     data.pos = candidates.nodes.size();
     candidates.add(node, weight(data));
+    if (node->type == runtime::Rule::UnparserRuleAlternativeType) {
+      alt_counts_[alt_key(node, data.key)]++;
+    }
 
     if (node->type != runtime::Rule::UnlexerRuleType) {
       auto* parent = static_cast<runtime::ParentRule*>(node);
@@ -255,6 +266,9 @@ public:
     assert(false);
     return new runtime::Individual(nodes_[util::random_int<size_t>(0, nodes_.size() - 1)]->clone());
   }
+
+  // Number of distinct subtrees in the pool per (rule name, alternation index, alternative index).
+  const std::map<runtime::WeightedModel::AltMapKey, int>& alt_counts() const { return alt_counts_; }
 
   runtime::Individual* select_by_type(runtime::Annotations::NodeKey type_name, int max_depth, int max_tokens) {
     // The budgets are negative if the recipient tree is already over the limits.

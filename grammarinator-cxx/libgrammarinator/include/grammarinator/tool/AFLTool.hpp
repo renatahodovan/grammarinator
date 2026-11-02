@@ -8,8 +8,10 @@
 #ifndef GRAMMARINATOR_TOOL_AFLTOOL_HPP
 #define GRAMMARINATOR_TOOL_AFLTOOL_HPP
 
+#include "../runtime/Model.hpp"
 #include "../runtime/Population.hpp"
 #include "../runtime/Rule.hpp"
+#include "../runtime/WeightedModel.hpp"
 #include "../util/print.hpp"
 #include "../util/random.hpp"
 #include "FlatBuffersTreeCodec.hpp"
@@ -58,6 +60,7 @@ public:
     this->allow_creator(this->mutators, "replace_from_pool", [this](auto i1, auto i2) { return replace_from_pool(i1); });
     this->allow_creator(this->mutators, "insert_quantified_from_pool", [this](auto i1, auto i2) { return insert_quantified_from_pool(i1); });
     this->allow_creator(this->mutators, "replace_quantifier_from_pool", [this](auto i1, auto i2) { return replace_quantifier_from_pool(i1); });
+    this->allow_creator(this->mutators, "regenerate_rare", [this](auto i1, auto i2) { return regenerate_rare(i1); });
 
     // Count the failed attempts of every mutator, and measure its time,
     // including its failed attempts (only if requested, as it makes every
@@ -198,6 +201,20 @@ public:
     }
     GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
     return nullptr;
+  }
+
+  // Regenerate a random subtree like regenerate_rule, preferring the
+  // alternatives that are rare in the pool.
+  runtime::Rule* regenerate_rare(runtime::Individual* individual) {
+    // Weight the alternatives inversely to how many distinct subtrees of the
+    // pool chose them, so that rarely seen (or never seen) alternatives are
+    // preferred during regeneration.
+    runtime::WeightedModel::AltMap weights;
+    runtime::WeightedModel::QuantMap probs;
+    for (const auto& [key, count] : static_cast<SubTreePopulation*>(this->population)->alt_counts()) {
+      weights[key] = 1.0 / (1.0 + count);
+    }
+    return this->regenerate_rule(individual, [&weights, &probs](runtime::Model* model) { return new runtime::WeightedModel(model, weights, probs); });
   }
 
   void save_tree(runtime::Rule* root) {
