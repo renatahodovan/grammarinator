@@ -18,6 +18,7 @@
 #include "TreeCodec.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <string>
@@ -40,6 +41,9 @@ public:
   // another mutator was tried instead), if requested at construction,
   // accumulated until the caller collects and resets it.
   std::map<std::string, size_t> mutator_failures;
+  // Time spent in each mutator (including its failed attempts), if requested
+  // at construction, accumulated until the caller collects and resets it.
+  std::map<std::string, std::chrono::steady_clock::duration> mutator_time;
 
   explicit AFLTool(const GeneratorFactoryClass& generator_factory, const std::string& rule = "",
                    const runtime::RuleSize& limit = runtime::RuleSize::max(),
@@ -53,13 +57,16 @@ public:
     this->allow_creator(this->mutators, "replace_from_pool", [this](auto i1, auto i2) { return replace_from_pool(i1); });
     this->allow_creator(this->mutators, "insert_quantified_from_pool", [this](auto i1, auto i2) { return insert_quantified_from_pool(i1); });
 
-    // Count the failed attempts of every mutator (only if requested, as it
-    // makes every mutation more expensive). The counters are created in
-    // advance, so that the attempts need not look them up.
+    // Count the failed attempts of every mutator, and measure its time,
+    // including its failed attempts (only if requested, as it makes every
+    // mutation more expensive). The counters are created in advance, so that
+    // the attempts need not look them up.
     if (mutator_stats) {
       for (auto& [name, creator] : this->mutators) {
-        creator = [failures = &mutator_failures[name], creator = creator](auto i1, auto i2) {
+        creator = [failures = &mutator_failures[name], time = &mutator_time[name], creator = creator](auto i1, auto i2) {
+          auto start = std::chrono::steady_clock::now();
           auto root = creator(i1, i2);
+          *time += std::chrono::steady_clock::now() - start;
           if (!root) {
             ++*failures;
           }
