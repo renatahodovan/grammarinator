@@ -70,6 +70,12 @@ The available creators are listed below.
    * - :meth:`~grammarinator.tool.GeneratorTool.insert_local_node`
      - Insert a randomly chosen quantified subtree into another compatible
        quantifier node, while preserving quantifier limits.
+   * - :meth:`~grammarinator.tool.GeneratorTool.lift_item`
+     - Move a quantified subtree from a quantifier node to an ancestor
+       quantifier node of the same kind (e.g., move a statement out of a loop).
+   * - :meth:`~grammarinator.tool.GeneratorTool.sink_item`
+     - Move a quantified subtree from a quantifier node into a descendant
+       quantifier node of the same kind (the inverse of ``lift_item``).
    * - :meth:`~grammarinator.tool.GeneratorTool.merge_names`
      - Rewrite all tokens of a lexer rule that share a text to another text
        of the same lexer rule from the same test case (e.g., rename an

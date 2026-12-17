@@ -327,6 +327,8 @@ class GeneratorTool:
             # copy_local_node is disabled: it is slow and rarely finds new coverage.
             # self._allow_creator(self._mutators, "copy_local_node", self.copy_local_node)
             self._allow_creator(self._mutators, "insert_local_node", self.insert_local_node)
+            self._allow_creator(self._mutators, "lift_item", self.lift_item)
+            self._allow_creator(self._mutators, "sink_item", self.sink_item)
             self._allow_creator(self._mutators, "merge_names", self.merge_names)
             if unrestricted:
                 self._allow_creator(self._mutators, "unrestricted_delete", self.unrestricted_delete)
@@ -1290,6 +1292,76 @@ class GeneratorTool:
                             self.print_mutator('{}: {}, {}', self.insert_local_node.__name__, recipient_node.rule_name, recipient_node.idx)
                             return root
         logger.trace('%s failed.', self.insert_local_node.__name__)
+        return None
+
+    @staticmethod
+    def _nested_quantifiers(annot: Annotations) -> list[tuple[UnparserRuleQuantifier, Rule, UnparserRuleQuantifier]]:
+        """
+        Collect the pairs of quantifier nodes of the same rule and index that
+        are in ancestor-descendant relationship (e.g., the statement lists of a
+        block and of a block nested into it).
+
+        :param annot: The annotations of the tree.
+        :return: List of (outer quantifier, its quantified child containing the
+            inner quantifier, inner quantifier) tuples.
+        """
+        nested = []
+        for quant in annot.quants:
+            node: Rule = quant
+            while node.parent:
+                parent = node.parent
+                if isinstance(parent, UnparserRuleQuantifier) and parent.idx == quant.idx and parent.rule_name == quant.rule_name:
+                    nested.append((parent, node, quant))
+                node = parent
+        return nested
+
+    def lift_item(self, individual: Individual | None = None, _=None) -> Rule | None:
+        """
+        Select two quantifier nodes of the same rule and index from the input
+        individual which are in ancestor-descendant relationship, and move a
+        quantified subtree from the inner quantifier to the outer one, next to
+        the quantified subtree containing the inner quantifier (e.g., move a
+        statement out of a loop, or an element out of its parent element).
+
+        :param individual: The population item to be mutated.
+        :return: The root of the mutated tree.
+        """
+        individual = self._ensure_individual(individual)
+        root, annot = individual.root, individual.annotations
+        options = [(outer, item, inner) for outer, item, inner in self._nested_quantifiers(annot)
+                   if len(inner.children) > inner.start and len(outer.children) < outer.stop]
+        if options:
+            outer, item, inner = random.choice(options)
+            node = random.choice(inner.children)
+            outer.insert_child(outer.children.index(item) + random.randint(0, 1), node)
+            self.print_mutator('{}: {}, {}', self.lift_item.__name__, outer.rule_name, outer.idx)
+            return root
+        logger.trace('%s failed.', self.lift_item.__name__)
+        return None
+
+    def sink_item(self, individual: Individual | None = None, _=None) -> Rule | None:
+        """
+        Select two quantifier nodes of the same rule and index from the input
+        individual which are in ancestor-descendant relationship, and move a
+        quantified subtree of the outer quantifier into the inner one (e.g.,
+        move a statement into a nested loop, or an element into its sibling
+        element). This is the inverse of :meth:`lift_item`.
+
+        :param individual: The population item to be mutated.
+        :return: The root of the mutated tree.
+        """
+        individual = self._ensure_individual(individual)
+        root, annot = individual.root, individual.annotations
+        options = [(outer, item, inner) for outer, item, inner in self._nested_quantifiers(annot)
+                   if len(outer.children) > max(outer.start, 1) and len(inner.children) < inner.stop]
+        for outer, item, inner in random.sample(options, k=len(options)):
+            # The moved subtree gets to the level of the inner quantifier.
+            nodes = [node for node in outer.children if node is not item and annot.node_levels[inner] + annot.node_depths[node] <= self._limit.depth]
+            if nodes:
+                inner.insert_child(random.randint(0, len(inner.children)), random.choice(nodes))
+                self.print_mutator('{}: {}, {}', self.sink_item.__name__, inner.rule_name, inner.idx)
+                return root
+        logger.trace('%s failed.', self.sink_item.__name__)
         return None
 
     def merge_names(self, individual: Individual | None = None, _=None) -> Rule | None:

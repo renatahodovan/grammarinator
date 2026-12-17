@@ -147,6 +147,8 @@ public:
       // copy_local_node is disabled: it is slow and rarely finds new coverage.
       // allow_creator(mutators, "copy_local_node", [this](auto i1, auto i2) { return copy_local_node(i1); });
       allow_creator(mutators, "insert_local_node", [this](auto i1, auto i2) { return insert_local_node(i1); });
+      allow_creator(mutators, "lift_item", [this](auto i1, auto i2) { return lift_item(i1); });
+      allow_creator(mutators, "sink_item", [this](auto i1, auto i2) { return sink_item(i1); });
       allow_creator(mutators, "merge_names", [this](auto i1, auto i2) { return merge_names(i1); });
       if (unrestricted) {
         allow_creator(mutators, "unrestricted_delete", [this](auto i1, auto i2) { return unrestricted_delete(i1); });
@@ -278,6 +280,33 @@ protected:
     return true;
   }
 
+  // Quantifier nodes of the same rule and index in ancestor-descendant
+  // relationship, and the quantified child of the outer one that contains the
+  // inner one (see lift_item and sink_item).
+  struct NestedQuantifiers {
+    runtime::UnparserRuleQuantifier* outer;
+    runtime::Rule* item;
+    runtime::UnparserRuleQuantifier* inner;
+  };
+
+  // Collect the pairs of quantifier nodes of the same rule and index that are
+  // in ancestor-descendant relationship (e.g., the statement lists of a block
+  // and of a block nested into it).
+  static std::vector<NestedQuantifiers> nested_quantifiers(runtime::Annotations* annot) {
+    std::vector<NestedQuantifiers> nested;
+    for (auto quant : annot->quants()) {
+      auto inner = static_cast<runtime::UnparserRuleQuantifier*>(quant);
+      for (runtime::Rule* node = quant; node->parent; node = node->parent) {
+        auto parent = node->parent;
+        if (parent->type == runtime::Rule::UnparserRuleQuantifierType
+            && static_cast<runtime::UnparserRuleQuantifier*>(parent)->idx == inner->idx
+            && parent->rule_name() == inner->rule_name()) {
+          nested.push_back({static_cast<runtime::UnparserRuleQuantifier*>(parent), node, inner});
+        }
+      }
+    }
+    return nested;
+  }
 
   virtual std::map<std::string, CreatorFn>::iterator select_creator(std::map<std::string, CreatorFn>& creators, runtime::Individual* individual1, runtime::Individual* individual2) const {
     size_t idx = util::random_int<size_t>(0, creators.size() - 1);
@@ -1258,6 +1287,69 @@ public:
             }
           }
         }
+      }
+    }
+    GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+    return nullptr;
+  }
+
+  // Move a quantified subtree from a quantifier node to an ancestor quantifier
+  // node of the same rule and index, next to the quantified subtree containing
+  // the inner quantifier (e.g., move a statement out of a loop, or an element
+  // out of its parent element).
+  runtime::Rule* lift_item(runtime::Individual* individual = nullptr) {
+    individual = ensure_individual(individual);
+    auto root = individual->root();
+    auto annot = individual->annotations();
+
+    std::vector<NestedQuantifiers> options;
+    for (const auto& nested : nested_quantifiers(annot)) {
+      if (nested.inner->children.size() > nested.inner->start && nested.outer->children.size() < nested.outer->stop) {
+        options.push_back(nested);
+      }
+    }
+    if (!options.empty()) {
+      auto [outer, item, inner] = options[util::random_int<size_t>(0, options.size() - 1)];
+      auto node = inner->children[util::random_int<size_t>(0, inner->children.size() - 1)];
+      size_t item_idx = std::find(outer->children.begin(), outer->children.end(), item) - outer->children.begin();
+      outer->insert_child(item_idx + util::random_int<size_t>(0, 1), node);
+      print_mutator("{}: {}, {}", __func__, outer->rule_name(), outer->idx);
+      return root;
+    }
+    GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+    return nullptr;
+  }
+
+  // Move a quantified subtree of a quantifier node into a descendant
+  // quantifier node of the same rule and index (e.g., move a statement into a
+  // nested loop, or an element into its sibling element). This is the inverse
+  // of lift_item.
+  runtime::Rule* sink_item(runtime::Individual* individual = nullptr) {
+    individual = ensure_individual(individual);
+    auto root = individual->root();
+    auto annot = individual->annotations();
+    const auto& node_info = annot->node_info();
+
+    std::vector<NestedQuantifiers> options;
+    for (const auto& nested : nested_quantifiers(annot)) {
+      if (nested.outer->children.size() > std::max(nested.outer->start, 1) && nested.inner->children.size() < nested.inner->stop) {
+        options.push_back(nested);
+      }
+    }
+    std::shuffle(options.begin(), options.end(), util::random_engine);
+    for (const auto& [outer, item, inner] : options) {
+      // The moved subtree gets to the level of the inner quantifier.
+      int inner_level = node_info.at(inner).level;
+      std::vector<runtime::Rule*> nodes;
+      for (auto node : outer->children) {
+        if (node != item && inner_level + node_info.at(node).depth <= limit.depth) {
+          nodes.push_back(node);
+        }
+      }
+      if (!nodes.empty()) {
+        inner->insert_child(util::random_int<size_t>(0, inner->children.size()), nodes[util::random_int<size_t>(0, nodes.size() - 1)]);
+        print_mutator("{}: {}, {}", __func__, inner->rule_name(), inner->idx);
+        return root;
       }
     }
     GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
