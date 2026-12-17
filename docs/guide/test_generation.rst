@@ -52,6 +52,15 @@ The available creators are listed below.
        relationship and repeat the part of the tree between them a random
        number of times, nested into each other (the inverse of
        ``hoist_rule``).
+   * - :meth:`~grammarinator.tool.GeneratorTool.interchange_rule`
+     - Select two nodes with the same name in an ancestor-descendant
+       relationship and interchange their children that are not on the path
+       between them (e.g., the headers of two nested loops or the names of two
+       nested tags).
+   * - :meth:`~grammarinator.tool.GeneratorTool.copy_header`
+     - Select two nodes with the same name in an ancestor-descendant
+       relationship and replace the children of the descendant that are not on
+       the path between them with a copy of those of the ancestor.
    * - :meth:`~grammarinator.tool.GeneratorTool.swap_local_nodes`
      - Randomly swap two compatible, non-overlapping subtrees within a single
        test case.

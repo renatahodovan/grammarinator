@@ -22,7 +22,7 @@ import xxhash
 
 from inators import log as logging
 
-from ..runtime import Annotations, Generator, DefaultModel, Individual, Listener, Model, ParentRule, Population, Rule, RuleSize, UnlexerRule, UnparserRule, UnparserRuleAlternative, UnparserRuleQuantifier, WeightedModel
+from ..runtime import Annotations, Generator, DefaultModel, Individual, Listener, Model, ParentRule, Population, Rule, RuleSize, UnlexerRule, UnparserRule, UnparserRuleAlternative, UnparserRuleQuantified, UnparserRuleQuantifier, WeightedModel
 
 logger = logging.getLogger(__name__)
 
@@ -321,6 +321,8 @@ class GeneratorTool:
             self._allow_creator(self._mutators, "shuffle_quantifieds", self.shuffle_quantifieds)
             self._allow_creator(self._mutators, "hoist_rule", self.hoist_rule)
             self._allow_creator(self._mutators, "pump_recursion", self.pump_recursion)
+            self._allow_creator(self._mutators, "interchange_rule", self.interchange_rule)
+            self._allow_creator(self._mutators, "copy_header", self.copy_header)
             self._allow_creator(self._mutators, "swap_local_nodes", self.swap_local_nodes)
             # copy_local_node is disabled: it is slow and rarely finds new coverage.
             # self._allow_creator(self._mutators, "copy_local_node", self.copy_local_node)
@@ -999,6 +1001,130 @@ class GeneratorTool:
                 self.print_mutator('{}: {}, {}', self.pump_recursion.__name__, rule.name, pump)
                 return root
         logger.trace('%s failed.', self.pump_recursion.__name__)
+        return None
+
+    @staticmethod
+    def _rule_frames(rule: UnparserRule) -> list[tuple[ParentRule, ParentRule, int]]:
+        """
+        Collect the frames that a rule node shares with its ancestors of the
+        same rule. Starting from such an ancestor and the rule node itself, the
+        path leading from the ancestor to the rule node is followed in both of
+        them as long as their alternative and quantifier nodes match. At each
+        level, the node of the ancestor's subtree, the matching node of the
+        rule node's subtree and the index of the child on the path is a frame:
+        the children of the two nodes outside the path (e.g., the headers of
+        two nested loops or the names of two nested tags) are interchangeable.
+
+        :param rule: The rule node whose ancestors are looked for.
+        :return: List of (ancestor-side node, rule-side node, path index) tuples.
+        """
+        def matching(outer, inner):
+            if isinstance(outer, UnparserRuleAlternative):
+                return isinstance(inner, UnparserRuleAlternative) and outer.alt_idx == inner.alt_idx and outer.idx == inner.idx
+            if isinstance(outer, UnparserRuleQuantifier):
+                return isinstance(inner, UnparserRuleQuantifier) and outer.idx == inner.idx
+            return isinstance(outer, UnparserRuleQuantified) and isinstance(inner, UnparserRuleQuantified)
+
+        frames: list[tuple[ParentRule, ParentRule, int]] = []
+        path: list[int] = []
+        node: ParentRule = rule
+        while node.parent:
+            path.append(node.parent.children.index(node))
+            node = node.parent
+            if node.name != rule.name:
+                continue
+
+            outer: ParentRule = node
+            inner: ParentRule = rule
+            for idx in reversed(path):
+                if idx >= len(inner.children):
+                    break
+                frames.append((outer, inner, idx))
+                if not matching(outer.children[idx], inner.children[idx]):
+                    break
+                outer, inner = outer.children[idx], inner.children[idx]  # type: ignore[assignment]
+        return frames
+
+    @staticmethod
+    def _frame_differs(outer: ParentRule, inner: ParentRule, idx: int) -> bool:
+        """
+        Check whether the children of two nodes outside a path index differ,
+        i.e., whether exchanging or copying them changes the test.
+        """
+        outer_others = outer.children[:idx] + outer.children[idx + 1:]
+        inner_others = inner.children[:idx] + inner.children[idx + 1:]
+        return len(outer_others) != len(inner_others) or not all(o.equalTokens(i) for o, i in zip(outer_others, inner_others))
+
+    def interchange_rule(self, individual: Individual | None = None, _=None) -> Rule | None:
+        """
+        Select two rule nodes from the input individual which share the same
+        rule name and are in ancestor-descendant relationship, and interchange
+        their frames, i.e., their children that are not on the path between
+        them, keeping the alternatives and quantifiers in common (e.g., the
+        headers of two nested loops or the names of two nested tags).
+
+        :param individual: The population item to be mutated.
+        :return: The root of the mutated tree.
+        """
+        individual = self._ensure_individual(individual)
+        root, annot = individual.root, individual.annotations
+        for rule in random.sample(annot.rules, k=len(annot.rules)):
+            if not isinstance(rule, UnparserRule):
+                continue
+
+            # The children of the ancestor's frame get deeper, the rest get
+            # higher or stay at the same level.
+            frames = [(outer, inner, idx) for outer, inner, idx in self._rule_frames(rule)
+                      if self._frame_differs(outer, inner, idx)
+                      and all(annot.node_levels[inner.children[idx]] + annot.node_depths[child] <= self._limit.depth
+                              for i, child in enumerate(outer.children) if i != idx)]
+            if frames:
+                outer, inner, idx = random.choice(frames)
+                outer_children, inner_children = outer.children, inner.children
+                outer.children = inner_children[:idx] + [outer_children[idx]] + inner_children[idx + 1:]
+                inner.children = outer_children[:idx] + [inner_children[idx]] + outer_children[idx + 1:]
+                for child in outer.children:
+                    child.parent = outer
+                for child in inner.children:
+                    child.parent = inner
+                self.print_mutator('{}: {}', self.interchange_rule.__name__, rule.name)
+                return root
+        logger.trace('%s failed.', self.interchange_rule.__name__)
+        return None
+
+    def copy_header(self, individual: Individual | None = None, _=None) -> Rule | None:
+        """
+        Select two rule nodes from the input individual which share the same
+        rule name and are in ancestor-descendant relationship, and replace the
+        frame of the descendant with a copy of the frame of the ancestor (see
+        :meth:`interchange_rule`), e.g., the inner one of two nested loops
+        gets the header of the outer one.
+
+        :param individual: The population item to be mutated.
+        :return: The root of the mutated tree.
+        """
+        individual = self._ensure_individual(individual)
+        root, annot = individual.root, individual.annotations
+        assert root is not None
+        root_tokens = annot.node_tokens[root]
+        for rule in random.sample(annot.rules, k=len(annot.rules)):
+            if not isinstance(rule, UnparserRule):
+                continue
+
+            frames = [(outer, inner, idx) for outer, inner, idx in self._rule_frames(rule)
+                      if self._frame_differs(outer, inner, idx)
+                      and root_tokens + annot.node_tokens[outer] - annot.node_tokens[outer.children[idx]] - annot.node_tokens[inner] + annot.node_tokens[inner.children[idx]] <= self._limit.tokens
+                      and all(annot.node_levels[inner.children[idx]] + annot.node_depths[child] <= self._limit.depth
+                              for i, child in enumerate(outer.children) if i != idx)]
+            if frames:
+                outer, inner, idx = random.choice(frames)
+                inner_slot = inner.children[idx]
+                inner.children = [deepcopy(child) if i != idx else inner_slot for i, child in enumerate(outer.children)]
+                for child in inner.children:
+                    child.parent = inner
+                self.print_mutator('{}: {}', self.copy_header.__name__, rule.name)
+                return root
+        logger.trace('%s failed.', self.copy_header.__name__)
         return None
 
     def unrestricted_hoist_rule(self, individual: Individual | None = None, _=None) -> Rule | None:

@@ -1,0 +1,1 @@
+for ( i < n ) { a = b ; for ( j < i ) { c = a ; for ( k < j ) { a = a ; } } } <x> a = b ; <y> b = a ; </y> </x>

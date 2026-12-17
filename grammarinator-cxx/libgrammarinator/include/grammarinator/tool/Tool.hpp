@@ -141,6 +141,8 @@ public:
       allow_creator(mutators, "shuffle_quantifieds", [this](auto i1, auto i2) { return shuffle_quantifieds(i1); });
       allow_creator(mutators, "hoist_rule", [this](auto i1, auto i2) { return hoist_rule(i1); });
       allow_creator(mutators, "pump_recursion", [this](auto i1, auto i2) { return pump_recursion(i1); });
+      allow_creator(mutators, "interchange_rule", [this](auto i1, auto i2) { return interchange_rule(i1); });
+      allow_creator(mutators, "copy_header", [this](auto i1, auto i2) { return copy_header(i1); });
       allow_creator(mutators, "swap_local_nodes", [this](auto i1, auto i2) { return swap_local_nodes(i1); });
       // copy_local_node is disabled: it is slow and rarely finds new coverage.
       // allow_creator(mutators, "copy_local_node", [this](auto i1, auto i2) { return copy_local_node(i1); });
@@ -183,6 +185,99 @@ protected:
     }
     return {individual1, individual2};
   }
+
+  // A frame that a rule node shares with one of its ancestors of the same
+  // rule: a node of the ancestor's subtree on the path to the rule node, the
+  // matching node of the rule node's subtree, and the index of the child on
+  // the path. The children of the two nodes outside the path are
+  // interchangeable (see interchange_rule).
+  struct Frame {
+    runtime::ParentRule* outer;
+    runtime::ParentRule* inner;
+    size_t idx;
+  };
+
+  // Collect the frames that a rule node shares with its ancestors of the same
+  // rule. Starting from such an ancestor and the rule node itself, the path
+  // leading from the ancestor to the rule node is followed in both of them as
+  // long as their alternative and quantifier nodes match.
+  static std::vector<Frame> rule_frames(runtime::Rule* rule_node) {
+    auto matching = [](const runtime::Rule* outer, const runtime::Rule* inner) {
+      if (outer->type != inner->type) {
+        return false;
+      }
+      switch (outer->type) {
+      case runtime::Rule::UnparserRuleAlternativeType: {
+        auto outer_alt = static_cast<const runtime::UnparserRuleAlternative*>(outer);
+        auto inner_alt = static_cast<const runtime::UnparserRuleAlternative*>(inner);
+        return outer_alt->alt_idx == inner_alt->alt_idx && outer_alt->idx == inner_alt->idx;
+      }
+      case runtime::Rule::UnparserRuleQuantifierType:
+        return static_cast<const runtime::UnparserRuleQuantifier*>(outer)->idx == static_cast<const runtime::UnparserRuleQuantifier*>(inner)->idx;
+      case runtime::Rule::UnparserRuleQuantifiedType:
+        return true;
+      default:
+        return false;
+      }
+    };
+
+    std::vector<Frame> frames;
+    std::vector<size_t> path;
+    for (runtime::Rule* node = rule_node; node->parent;) {
+      auto parent = node->parent;
+      path.push_back(std::find(parent->children.begin(), parent->children.end(), node) - parent->children.begin());
+      node = parent;
+      if (node->name != rule_node->name) {
+        continue;
+      }
+
+      auto outer = static_cast<runtime::ParentRule*>(node);
+      auto inner = static_cast<runtime::ParentRule*>(rule_node);
+      for (auto it = path.rbegin(); it != path.rend(); ++it) {
+        size_t idx = *it;
+        if (idx >= inner->children.size()) {
+          break;
+        }
+        frames.push_back({outer, inner, idx});
+        if (!matching(outer->children[idx], inner->children[idx])) {
+          break;
+        }
+        outer = static_cast<runtime::ParentRule*>(outer->children[idx]);
+        inner = static_cast<runtime::ParentRule*>(inner->children[idx]);
+      }
+    }
+    return frames;
+  }
+
+  // Check whether the children of the two nodes of a frame outside the path
+  // differ, i.e., whether exchanging or copying them changes the test.
+  static bool frame_differs(const Frame& frame) {
+    const auto& outer_children = frame.outer->children;
+    const auto& inner_children = frame.inner->children;
+    if (outer_children.size() != inner_children.size()) {
+      return true;
+    }
+    for (size_t i = 0; i < outer_children.size(); ++i) {
+      if (i != frame.idx && !outer_children[i]->equalTokens(*inner_children[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Check whether the children of the outer node of a frame outside the path
+  // stay within the depth limit if they are moved (or copied) to the inner
+  // node.
+  bool frame_fits_depth(const Frame& frame, const std::unordered_map<runtime::Rule*, runtime::Annotations::NodeInfo>& node_info) const {
+    int inner_level = node_info.at(frame.inner->children[frame.idx]).level;
+    for (size_t i = 0; i < frame.outer->children.size(); ++i) {
+      if (i != frame.idx && inner_level + node_info.at(frame.outer->children[i]).depth > limit.depth) {
+        return false;
+      }
+    }
+    return true;
+  }
+
 
   virtual std::map<std::string, CreatorFn>::iterator select_creator(std::map<std::string, CreatorFn>& creators, runtime::Individual* individual1, runtime::Individual* individual2) const {
     size_t idx = util::random_int<size_t>(0, creators.size() - 1);
@@ -868,6 +963,99 @@ public:
         hole->replace(rule_node);
         delete hole;
         print_mutator("{}: {}, {}", __func__, rule_node->name, pump);
+        return root;
+      }
+    }
+    GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+    return nullptr;
+  }
+
+  // Interchange the frames of two nodes of the same rule in an
+  // ancestor-descendant relationship, i.e., their children that are not on the
+  // path between them (e.g., the headers of two nested loops, or the names of
+  // two nested tags).
+  runtime::Rule* interchange_rule(runtime::Individual* individual = nullptr) {
+    individual = ensure_individual(individual);
+    auto root = individual->root();
+    auto annot = individual->annotations();
+    const auto& node_info = annot->node_info();
+
+    std::vector<runtime::Rule*> rules = annot->rules();
+    std::shuffle(rules.begin(), rules.end(), util::random_engine);
+    for (auto rule_node : rules) {
+      if (rule_node->type != runtime::Rule::UnparserRuleType) {
+        continue;
+      }
+
+      // The children of the ancestor's frame get deeper, the rest get higher
+      // or stay at the same level.
+      std::vector<Frame> frames;
+      for (const auto& frame : rule_frames(rule_node)) {
+        if (frame_differs(frame) && frame_fits_depth(frame, node_info)) {
+          frames.push_back(frame);
+        }
+      }
+      if (!frames.empty()) {
+        auto [outer, inner, idx] = frames[util::random_int<size_t>(0, frames.size() - 1)];
+        std::vector<runtime::Rule*> outer_children = std::move(outer->children);
+        std::vector<runtime::Rule*> inner_children = std::move(inner->children);
+        outer->children.clear();
+        inner->children.clear();
+        for (size_t i = 0; i < inner_children.size(); ++i) {
+          outer->children.push_back(i != idx ? inner_children[i] : outer_children[idx]);
+          outer->children.back()->parent = outer;
+        }
+        for (size_t i = 0; i < outer_children.size(); ++i) {
+          inner->children.push_back(i != idx ? outer_children[i] : inner_children[idx]);
+          inner->children.back()->parent = inner;
+        }
+        print_mutator("{}: {}", __func__, rule_node->name);
+        return root;
+      }
+    }
+    GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+    return nullptr;
+  }
+
+  // Replace the frame of a node with a copy of the frame of an ancestor of the
+  // same rule (see interchange_rule), e.g., the inner one of two nested loops
+  // gets the header of the outer one.
+  runtime::Rule* copy_header(runtime::Individual* individual = nullptr) {
+    individual = ensure_individual(individual);
+    auto root = individual->root();
+    auto annot = individual->annotations();
+    const auto& node_info = annot->node_info();
+
+    int root_tokens = node_info.at(root).tokens;
+    std::vector<runtime::Rule*> rules = annot->rules();
+    std::shuffle(rules.begin(), rules.end(), util::random_engine);
+    for (auto rule_node : rules) {
+      if (rule_node->type != runtime::Rule::UnparserRuleType) {
+        continue;
+      }
+
+      std::vector<Frame> frames;
+      for (const auto& frame : rule_frames(rule_node)) {
+        int outer_tokens = node_info.at(frame.outer).tokens - node_info.at(frame.outer->children[frame.idx]).tokens;
+        int inner_tokens = node_info.at(frame.inner).tokens - node_info.at(frame.inner->children[frame.idx]).tokens;
+        if (frame_differs(frame) && root_tokens + outer_tokens - inner_tokens <= limit.tokens && frame_fits_depth(frame, node_info)) {
+          frames.push_back(frame);
+        }
+      }
+      if (!frames.empty()) {
+        auto [outer, inner, idx] = frames[util::random_int<size_t>(0, frames.size() - 1)];
+        std::vector<runtime::Rule*> inner_children = std::move(inner->children);
+        inner->children.clear();
+        for (size_t i = 0; i < outer->children.size(); ++i) {
+          inner->children.push_back(i != idx ? outer->children[i]->clone() : inner_children[idx]);
+          inner->children.back()->parent = inner;
+        }
+        for (size_t i = 0; i < inner_children.size(); ++i) {
+          if (i != idx) {
+            delete inner_children[i];
+          }
+        }
+        print_mutator("{}: {}", __func__, rule_node->name);
         return root;
       }
     }
