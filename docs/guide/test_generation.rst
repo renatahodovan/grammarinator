@@ -80,6 +80,10 @@ The available creators are listed below.
      - Rewrite all tokens of a lexer rule that share a text to another text
        of the same lexer rule from the same test case (e.g., rename an
        identifier to another one already in use).
+   * - :meth:`~grammarinator.tool.GeneratorTool.split_names`
+     - Rewrite some, but not all, tokens of a lexer rule that share a text to
+       another text of the same lexer rule, either from the same test case or
+       newly generated (the inverse of ``merge_names``).
    * - :meth:`~grammarinator.tool.GeneratorTool.unrestricted_delete`
      - Randomly delete a subtree rooted at any rule node, without additional
        constraints.

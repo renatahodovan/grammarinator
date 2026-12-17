@@ -21,11 +21,13 @@
 // TEST-GENERATE: {grammar}Generator.{grammar}Generator -j 1 -r start -n 5 --population {tmpdir}/population/ --tree-format json --allowlist copy_header -s grammarinator.runtime.simple_space_serializer -o {tmpdir}/{grammar}_copy_header%d.txt
 // TEST-GENERATE: {grammar}Generator.{grammar}Generator -j 1 -r start -n 5 --population {tmpdir}/population/ --tree-format json --allowlist lift_item -s grammarinator.runtime.simple_space_serializer -o {tmpdir}/{grammar}_lift_item%d.txt
 // TEST-GENERATE: {grammar}Generator.{grammar}Generator -j 1 -r start -n 5 --population {tmpdir}/population/ --tree-format json --allowlist sink_item -s grammarinator.runtime.simple_space_serializer -o {tmpdir}/{grammar}_sink_item%d.txt
+// TEST-GENERATE: {grammar}Generator.{grammar}Generator -j 1 -r start -n 5 --population {tmpdir}/population/ --tree-format json --allowlist split_names -s grammarinator.runtime.simple_space_serializer -o {tmpdir}/{grammar}_split_names%d.txt
 // TEST-ANTLR: {grammar}.g4 -o {tmpdir}
 // TEST-REPARSE: -p {grammar}Parser -l {grammar}Lexer -r start {tmpdir}/{grammar}_interchange_rule%d.txt
 // TEST-REPARSE: -p {grammar}Parser -l {grammar}Lexer -r start {tmpdir}/{grammar}_copy_header%d.txt
 // TEST-REPARSE: -p {grammar}Parser -l {grammar}Lexer -r start {tmpdir}/{grammar}_lift_item%d.txt
 // TEST-REPARSE: -p {grammar}Parser -l {grammar}Lexer -r start {tmpdir}/{grammar}_sink_item%d.txt
+// TEST-REPARSE: -p {grammar}Parser -l {grammar}Lexer -r start {tmpdir}/{grammar}_split_names%d.txt
 
 grammar StructuralMutators;
 

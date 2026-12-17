@@ -330,6 +330,7 @@ class GeneratorTool:
             self._allow_creator(self._mutators, "lift_item", self.lift_item)
             self._allow_creator(self._mutators, "sink_item", self.sink_item)
             self._allow_creator(self._mutators, "merge_names", self.merge_names)
+            self._allow_creator(self._mutators, "split_names", self.split_names)
             if unrestricted:
                 self._allow_creator(self._mutators, "unrestricted_delete", self.unrestricted_delete)
                 self._allow_creator(self._mutators, "unrestricted_hoist_rule", self.unrestricted_hoist_rule)
@@ -1400,5 +1401,53 @@ class GeneratorTool:
         from_tokens = tokens_by_src[from_src]
         self.print_mutator('{}: {}, {} -> {}', self.merge_names.__name__, from_tokens[0].name, from_src, to_src)
         for token in from_tokens:
+            token.src = to_src
+        return root
+
+    def split_names(self, individual: Individual | None = None, _=None) -> Rule | None:
+        """
+        Select a text of a lexer rule that occurs in at least two tokens of a
+        single test, and rewrite some (but not all) of these tokens to another
+        text of the same lexer rule, either taken from the same test or newly
+        generated. E.g., some occurrences of an identifier are renamed, breaking
+        the link between its definition and uses. This is the inverse of
+        :meth:`merge_names`.
+
+        :param individual: The population item to be mutated
+        :return: The root of the mutated tree.
+        """
+        individual = self._ensure_individual(individual)
+        root, annot = individual.root, individual.annotations
+        assert root is not None
+
+        # Group the tokens of each lexer rule by their text and keep the texts
+        # that occur in at least two tokens.
+        options: list[tuple[dict[str, list[UnlexerRule]], str]] = []
+        for (rule_name,), nodes in annot.rules_by_name.items():
+            if not rule_name or not isinstance(nodes[0], UnlexerRule):
+                continue
+            tokens_by_src: dict[str, list[UnlexerRule]] = {}
+            for node in nodes:
+                if node.src:  # type: ignore[union-attr]
+                    tokens_by_src.setdefault(node.src, []).append(node)  # type: ignore[union-attr, arg-type]
+            options.extend((tokens_by_src, src) for src, tokens in tokens_by_src.items() if len(tokens) > 1)
+        if not options:
+            logger.trace('%s failed.', self.split_names.__name__)
+            return None
+
+        tokens_by_src, from_src = random.choice(options)
+        from_tokens = tokens_by_src[from_src]
+        to_srcs = [src for src in tokens_by_src if src != from_src]
+        if to_srcs and random.getrandbits(1):
+            to_src = random.choice(to_srcs)
+        else:
+            token = from_tokens[0]
+            to_src = self.generate(rule=token.name, reserve=RuleSize(depth=annot.node_levels[token], tokens=annot.node_tokens[root] - annot.node_tokens[token])).src  # type: ignore[union-attr, assignment]
+            if to_src == from_src:
+                logger.trace('%s failed.', self.split_names.__name__)
+                return None
+
+        self.print_mutator('{}: {}, {} -> {}', self.split_names.__name__, from_tokens[0].name, from_src, to_src)
+        for token in random.sample(from_tokens, k=random.randint(1, len(from_tokens) - 1)):
             token.src = to_src
         return root

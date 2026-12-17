@@ -150,6 +150,7 @@ public:
       allow_creator(mutators, "lift_item", [this](auto i1, auto i2) { return lift_item(i1); });
       allow_creator(mutators, "sink_item", [this](auto i1, auto i2) { return sink_item(i1); });
       allow_creator(mutators, "merge_names", [this](auto i1, auto i2) { return merge_names(i1); });
+      allow_creator(mutators, "split_names", [this](auto i1, auto i2) { return split_names(i1); });
       if (unrestricted) {
         allow_creator(mutators, "unrestricted_delete", [this](auto i1, auto i2) { return unrestricted_delete(i1); });
         allow_creator(mutators, "unrestricted_hoist_rule", [this](auto i1, auto i2) { return unrestricted_hoist_rule(i1); });
@@ -1397,6 +1398,77 @@ public:
     print_mutator("{}: {}, {} -> {}", __func__, from_tokens.front()->name, from_src, to_src);
     for (auto token : from_tokens) {
       token->src = to_src;
+    }
+    return root;
+  }
+
+  // Rewrite some (but not all) tokens of a lexer rule having the same text to
+  // another text of the same lexer rule, either taken from the same tree or
+  // newly generated (e.g., rename some occurrences of an identifier). This is
+  // the inverse of merge_names.
+  runtime::Rule* split_names(runtime::Individual* individual = nullptr) {
+    individual = ensure_individual(individual);
+    auto root = individual->root();
+    auto annot = individual->annotations();
+    const auto& node_info = annot->node_info();
+
+    // Group the tokens of each lexer rule by their text and keep the texts that
+    // occur in at least two tokens.
+    std::vector<std::map<std::string, std::vector<runtime::UnlexerRule*>>> groups;
+    std::vector<std::pair<size_t, std::string>> options;
+    for (const auto& [key, nodes] : annot->rules_by_name()) {
+      if (key.name.empty() || nodes.front()->type != runtime::Rule::UnlexerRuleType) {
+        continue;
+      }
+      std::map<std::string, std::vector<runtime::UnlexerRule*>> tokens_by_src;
+      for (auto node : nodes) {
+        auto token = static_cast<runtime::UnlexerRule*>(node);
+        if (!token->src.empty()) {
+          tokens_by_src[token->src].push_back(token);
+        }
+      }
+      for (const auto& [src, tokens] : tokens_by_src) {
+        if (tokens.size() > 1) {
+          options.emplace_back(groups.size(), src);
+        }
+      }
+      groups.push_back(std::move(tokens_by_src));
+    }
+    if (options.empty()) {
+      GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+      return nullptr;
+    }
+
+    const auto& [group_idx, from_src] = options[util::random_int<size_t>(0, options.size() - 1)];
+    const auto& tokens_by_src = groups[group_idx];
+    std::vector<runtime::UnlexerRule*> from_tokens = tokens_by_src.at(from_src);
+    std::vector<std::string> to_srcs;
+    for (const auto& [src, tokens] : tokens_by_src) {
+      if (src != from_src) {
+        to_srcs.push_back(src);
+      }
+    }
+    std::string to_src;
+    if (!to_srcs.empty() && util::random_bool()) {
+      to_src = to_srcs[util::random_int<size_t>(0, to_srcs.size() - 1)];
+    } else {
+      auto token = from_tokens.front();
+      auto new_token = generate(token->name, runtime::RuleSize(node_info.at(token).level, node_info.at(root).tokens - node_info.at(token).tokens));
+      if (new_token) {
+        to_src = static_cast<runtime::UnlexerRule*>(new_token)->src;
+        delete new_token;
+      }
+      if (!new_token || to_src == from_src) {
+        GRAMMARINATOR_LOG_TRACE("{} failed.", __func__);
+        return nullptr;
+      }
+    }
+
+    print_mutator("{}: {}, {} -> {}", __func__, from_tokens.front()->name, from_src, to_src);
+    std::shuffle(from_tokens.begin(), from_tokens.end(), util::random_engine);
+    size_t split = util::random_int<size_t>(1, from_tokens.size() - 1);
+    for (size_t i = 0; i < split; ++i) {
+      from_tokens[i]->src = to_src;
     }
     return root;
   }
